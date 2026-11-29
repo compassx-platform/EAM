@@ -291,7 +291,8 @@ export type GenericFieldType =
   | 'file'
   | 'asset'
   | 'asset_table'
-  | 'safety_plan';
+  | 'safety_plan'
+  | 'entity_reference';
 
 export interface EntityField {
   entity_type: string;
@@ -304,6 +305,8 @@ export interface EntityField {
   /** Central published list referenced for a select field's options. */
   option_list_key?: string | null;
   reference_entity_type?: string | null;
+  /** When true, the reference stores a list of ids. */
+  reference_multiple?: boolean;
   /** Sequence whose next value fills this text field on create. */
   autonumber_sequence?: string | null;
   /** organization uses the organization row; site uses the record's site row. */
@@ -344,6 +347,7 @@ export interface EntityFieldInput {
   select_options?: string[];
   option_list_key?: string | null;
   reference_entity_type?: string | null;
+  reference_multiple?: boolean;
   autonumber_sequence?: string | null;
   autonumber_level?: 'organization' | 'site' | null;
 }
@@ -471,6 +475,12 @@ export interface EntityFormItem {
   visibilityCondition?: VisibilityCondition | null;
   visibility_condition?: VisibilityCondition | null;
   placeholder?: string | null;
+  /** Fixed text shown before the input, such as a currency mark. The stored value does not include it. */
+  inputPrefix?: string | null;
+  input_prefix?: string | null;
+  /** Fixed text shown after the input, such as a unit of measure. The stored value does not include it. */
+  inputSuffix?: string | null;
+  input_suffix?: string | null;
   /** File attachment configuration */
   accept?: string | null;
   maxFileSizeMb?: number | null;
@@ -485,6 +495,9 @@ export interface EntityFormItem {
   allow_doc_module?: boolean;
   docFolderFilter?: string | null;
   doc_folder_filter?: string | null;
+  /** Entity type this link field points at. */
+  referenceEntityType?: string | null;
+  reference_entity_type?: string | null;
   /** Dynamic Table configuration */
   minRows?: number | null;
   min_rows?: number | null;
@@ -496,6 +509,9 @@ export interface EntityFormItem {
   allow_delete_rows?: boolean;
   emptyStateText?: string | null;
   empty_state_text?: string | null;
+  /** When set, each table row shows its position. The number is not stored. */
+  showSerialNumber?: boolean | null;
+  show_serial_number?: boolean | null;
 }
 
 export interface AttachedFile {
@@ -509,6 +525,8 @@ export interface AttachedFile {
   urlName?: string;
   volumeId?: string;
   fromDocModule?: boolean;
+  /** Note the person wrote about this file. Stored with the attachment. */
+  description?: string;
 }
 
 export interface FormVersion {
@@ -653,6 +671,7 @@ export interface EntityTypeDefinition {
   statuses?: EntityLifecycleStatus[];
   children?: Array<{ entity_type: string; link_field: string }>;
   list_columns?: Array<{ source: 'builtin' | 'field'; key: string }>;
+  validation_conditions?: string[];
   field_count?: number;
   workflow_count?: number;
   condition_count?: number;

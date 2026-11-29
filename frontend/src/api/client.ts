@@ -384,6 +384,8 @@ export const api = {
             allow_delete_rows: it.allowDeleteRows ?? (it as any).allow_delete_rows ?? true,
             emptyStateText: it.emptyStateText ?? (it as any).empty_state_text ?? null,
             empty_state_text: it.emptyStateText ?? (it as any).empty_state_text ?? null,
+            showSerialNumber: Boolean(it.showSerialNumber ?? (it as any).show_serial_number) || null,
+            show_serial_number: Boolean(it.showSerialNumber ?? (it as any).show_serial_number) || null,
           };
         }),
       }),
@@ -534,6 +536,7 @@ export const api = {
     statuses?: EntityLifecycleStatus[];
     children?: Array<{ entity_type: string; link_field: string }>;
     list_columns?: Array<{ source: 'builtin' | 'field'; key: string }>;
+    validation_conditions?: string[];
   }): Promise<EntityTypeDefinition> {
     return request<EntityTypeDefinition>('/entity-types', {
       method: 'POST',
@@ -550,6 +553,7 @@ export const api = {
       statuses?: EntityLifecycleStatus[];
       children?: Array<{ entity_type: string; link_field: string }>;
       list_columns?: Array<{ source: 'builtin' | 'field'; key: string }>;
+      validation_conditions?: string[];
     }
   ): Promise<EntityTypeDefinition> {
     return request<EntityTypeDefinition>(`/entity-types/${encodeURIComponent(name)}`, {

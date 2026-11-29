@@ -64,6 +64,7 @@ def ensure_schema_compatibility(db: Session) -> None:
     """Idempotently ensures backward compatibility schema columns exist without altering or dropping any data."""
     _ensure_column(db, "entity_field", "label", "label VARCHAR(100)")
     _ensure_column(db, "entity_field", "autonumber_sequence", "autonumber_sequence VARCHAR(50)")
+    _ensure_column(db, "entity_field", "reference_multiple", "reference_multiple BOOLEAN DEFAULT 0")
     _ensure_column(db, "entity_field", "autonumber_level", "autonumber_level VARCHAR(20)")
     _ensure_column(db, "app_user", "person_id", "person_id VARCHAR(50)")
     _ensure_column(db, "entity_form", "version_number", "version_number INTEGER DEFAULT 1")
@@ -75,6 +76,7 @@ def ensure_schema_compatibility(db: Session) -> None:
     _ensure_column(db, "entity_type_definition", "statuses", "statuses JSON")
     _ensure_column(db, "entity_type_definition", "children", "children JSON")
     _ensure_column(db, "entity_type_definition", "list_columns", "list_columns JSON")
+    _ensure_column(db, "entity_type_definition", "validation_conditions", "validation_conditions JSON")
     _ensure_column(db, "entity_type_version", "statuses", "statuses JSON")
     _ensure_column(db, "dynamic_entity", "workflow_stage", "workflow_stage VARCHAR(100)")
     _ensure_column(db, "task_assignment", "escalated_to_person_id", "escalated_to_person_id VARCHAR(50)")

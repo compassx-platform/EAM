@@ -81,6 +81,39 @@ export function toConditionMap(
 // Centralized AST Evaluator (Enterprise Conditional Expression analogue)
 // -----------------------------------------------------------------------------
 
+function comparedField(value: unknown): string | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const name = String((value as { field?: unknown }).field || '').trim();
+  return name || null;
+}
+
+function datesPass(op: string | undefined, left: number, right: number): boolean {
+  switch (op) {
+    case 'lt':
+    case '<':
+      return left < right;
+    case 'le':
+    case '<=':
+      return left <= right;
+    case 'gt':
+    case '>':
+      return left > right;
+    case 'ge':
+    case '>=':
+      return left >= right;
+    case 'eq':
+    case '=':
+    case '==':
+      return left === right;
+    case 'ne':
+    case '!=':
+    case '<>':
+      return left !== right;
+    default:
+      return left >= right;
+  }
+}
+
 function getFieldValue(values: Record<string, unknown>, fieldName: string): unknown {
   const target = fieldName.trim();
   if (values[target] !== undefined) return values[target];
@@ -102,8 +135,13 @@ export function evaluateConditionAtom(
   switch (atom.type) {
     case 'attribute': {
       const rawVal = getFieldValue(values, atom.field);
+      const otherName = comparedField(atom.value);
+      if (otherName && isValueEmpty(rawVal)) return true;
+      const otherRaw = otherName ? getFieldValue(values, otherName) : undefined;
+      if (otherName && isValueEmpty(otherRaw)) return true;
+      const compared = otherName ? otherRaw : atom.value;
       const strVal = rawVal !== undefined && rawVal !== null ? String(rawVal).trim() : '';
-      const targetVal = atom.value !== undefined && atom.value !== null ? String(atom.value).trim() : '';
+      const targetVal = compared !== undefined && compared !== null ? String(compared).trim() : '';
       const caseSensitive = Boolean(atom.case_sensitive);
       const op = atom.operator || 'eq';
 
@@ -208,27 +246,22 @@ export function evaluateConditionAtom(
 
     case 'date': {
       const rawVal = getFieldValue(values, atom.field);
+      const otherName = comparedField(atom.value);
+      if (otherName) {
+        const otherRaw = getFieldValue(values, otherName);
+        if (isValueEmpty(rawVal) || isValueEmpty(otherRaw)) return true;
+        const dateVal = new Date(String(rawVal)).getTime();
+        const target = new Date(String(otherRaw)).getTime();
+        if (isNaN(dateVal) || isNaN(target)) return false;
+        return datesPass(atom.operator, dateVal, target);
+      }
       if (!rawVal) return false;
       const dateVal = new Date(String(rawVal)).getTime();
       if (isNaN(dateVal)) return false;
       const target = atom.value === 'now' || !atom.value ? Date.now() : new Date(String(atom.value)).getTime();
       if (isNaN(target)) return false;
-
-      const op = atom.operator || 'ge';
-      switch (op) {
-        case 'lt':
-          return dateVal < target;
-        case 'le':
-          return dateVal <= target;
-        case 'gt':
-          return dateVal > target;
-        case 'ge':
-          return dateVal >= target;
-        case 'eq':
-          return Math.abs(dateVal - target) < 86400000;
-        default:
-          return dateVal >= target;
-      }
+      if ((atom.operator || 'ge') === 'eq') return Math.abs(dateVal - target) < 86400000;
+      return datesPass(atom.operator, dateVal, target);
     }
 
     case 'related': {
@@ -321,6 +354,36 @@ export function evaluateConditionDefinition(
 ): boolean {
   if (!def || !def.definition) return true;
   return evaluateConditionGroup(def.definition, values, userContext);
+}
+
+function subjectField(group?: ConditionGroup | null): string | null {
+  if (!group?.rules) return null;
+  for (const node of group.rules) {
+    if (node && typeof node === 'object' && 'group' in node && node.group && typeof node.group === 'object') {
+      const nested = subjectField(node.group);
+      if (nested) return nested;
+      continue;
+    }
+    const field = (node as ConditionAtom).type ? (node as { field?: string }).field : undefined;
+    if (field) return field;
+  }
+  return null;
+}
+
+/** Messages for the checks attached to an entity. The message is the condition name. */
+export function validationMessages(
+  conditions: ConditionDefinition[],
+  ids: string[] | undefined,
+  values: Record<string, unknown> = {},
+): Array<{ field: string | null; message: string }> {
+  const byId = toConditionMap(conditions);
+  const messages: Array<{ field: string | null; message: string }> = [];
+  for (const id of ids || []) {
+    const def = byId[id];
+    if (!def || evaluateConditionDefinition(def, values)) continue;
+    messages.push({ field: subjectField(def.definition), message: def.label });
+  }
+  return messages;
 }
 
 // -----------------------------------------------------------------------------

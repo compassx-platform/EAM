@@ -1,6 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
 import {
-  MousePointerClick,
   Trash2,
   Plus,
   Minus,
@@ -18,6 +17,9 @@ import {
   Settings2,
   Table2,
   Folder,
+  Code2,
+  History,
+  Loader2,
 } from 'lucide-react';
 import type {
   EntityFormItem,
@@ -27,9 +29,14 @@ import type {
   ChecklistItem,
   ConditionDefinition,
   DocFolder,
+  EntityField,
+  EntityTypeDefinition,
 } from '../../types';
 import { listDocumentFolders } from '../../api/documents';
+import { api } from '../../api/client';
 import { FormConditionSelector } from './FormConditionSelector';
+import { catalogLabel } from '../../lib/catalogTargets';
+import { minRowsForItem, registryFieldLabel, supportsInputAffix } from './formUtils';
 
 interface FormInspectorProps {
   selectedItem: EntityFormItem | null;
@@ -40,11 +47,19 @@ interface FormInspectorProps {
   resolvedLists: Record<string, ResolvedList>;
   conditions: ConditionDefinition[];
   entityType: string;
+  fields?: EntityField[];
   onPatchItem: (id: string, patch: Partial<EntityFormItem>) => void;
   onRemoveItem: (id: string) => void;
   onEnsureResolved: (keys: (string | null | undefined)[]) => void;
   onOpenConditionModal: (condition?: ConditionDefinition | null, anchorY?: number | null) => void;
   onCreateGroup: () => string; // returns new group ID
+  onClose?: () => void;
+  showGrid?: boolean;
+  onShowGridChange?: (show: boolean) => void;
+  onOpenJson?: () => void;
+  onOpenHistory?: () => void;
+  onDeleteForm?: () => void;
+  deletingForm?: boolean;
 }
 
 const INPUT_CLS =
@@ -406,6 +421,7 @@ function TableConfigModal({
   allowAddRows = true,
   allowDeleteRows = true,
   emptyStateText,
+  showSerialNumber = false,
   anchorY,
   onSave,
   onClose,
@@ -417,6 +433,7 @@ function TableConfigModal({
   allowAddRows?: boolean;
   allowDeleteRows?: boolean;
   emptyStateText?: string | null;
+  showSerialNumber?: boolean;
   anchorY?: number | null;
   onSave: (patch: {
     options?: string[];
@@ -425,6 +442,7 @@ function TableConfigModal({
     allowAddRows?: boolean;
     allowDeleteRows?: boolean;
     emptyStateText?: string | null;
+    showSerialNumber?: boolean;
   }) => void;
   onClose: () => void;
 }) {
@@ -640,6 +658,16 @@ function TableConfigModal({
                 className="h-3.5 w-3.5 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
               />
               <span>Allow users to remove rows at runtime</span>
+            </label>
+
+            <label className="flex items-center gap-2 text-xs text-gray-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={showSerialNumber}
+                onChange={(e) => onSave({ showSerialNumber: e.target.checked })}
+                className="h-3.5 w-3.5 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+              />
+              <span>Show a serial number on each row</span>
             </label>
           </div>
         </div>
@@ -942,6 +970,7 @@ function GeneralSettingsModal({
   required,
   showPlaceholder,
   showRequired = true,
+  minRows = 1,
   anchorY,
   onSave,
   onClose,
@@ -955,6 +984,7 @@ function GeneralSettingsModal({
   required?: boolean;
   showPlaceholder?: boolean;
   showRequired?: boolean;
+  minRows?: number;
   anchorY?: number | null;
   onSave: (patch: { fieldName?: string; placeholder?: string; w?: number; h?: number; required?: boolean }) => void;
   onClose: () => void;
@@ -1068,10 +1098,10 @@ function GeneralSettingsModal({
               <span className="text-[11px] text-gray-500">Height (Rows)</span>
               <input
                 type="number"
-                min={1}
+                min={minRows}
                 max={20}
                 value={h !== null && h !== undefined && h !== ('' as any) ? h : ''}
-                placeholder="1"
+                placeholder={String(minRows)}
                 onChange={(e) => {
                   const raw = e.target.value;
                   if (raw === '') {
@@ -1084,8 +1114,8 @@ function GeneralSettingsModal({
                   }
                 }}
                 onBlur={() => {
-                  const num = Number(h) || 1;
-                  onSave({ h: Math.max(1, Math.min(20, num)) });
+                  const num = Number(h) || minRows;
+                  onSave({ h: Math.max(minRows, Math.min(20, num)) });
                 }}
                 className="rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs text-gray-800 focus:border-blue-500 focus:outline-none"
               />
@@ -1135,11 +1165,19 @@ export function FormInspector({
   resolvedLists,
   conditions,
   entityType,
+  fields = [],
   onPatchItem,
   onRemoveItem,
   onEnsureResolved,
   onOpenConditionModal,
   onCreateGroup,
+  onClose,
+  showGrid = false,
+  onShowGridChange,
+  onOpenJson,
+  onOpenHistory,
+  onDeleteForm,
+  deletingForm = false,
 }: FormInspectorProps) {
   // Modal state tracker
   const [activeModal, setActiveModal] = useState<
@@ -1148,6 +1186,12 @@ export function FormInspector({
   const [modalAnchorY, setModalAnchorY] = useState<number | null>(null);
   const [optionsPickerOpen, setOptionsPickerOpen] = useState(false);
   const optionsPickerRef = useRef<HTMLDivElement>(null);
+  const [entityTypes, setEntityTypes] = useState<EntityTypeDefinition[]>([]);
+  const [affixOpenId, setAffixOpenId] = useState<string | null>(null);
+
+  useEffect(() => {
+    api.listEntityTypes().then(setEntityTypes).catch(() => setEntityTypes([]));
+  }, []);
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
@@ -1161,17 +1205,70 @@ export function FormInspector({
 
   if (!selectedItem) {
     return (
-      <aside className="flex w-80 shrink-0 flex-col border-l border-gray-200 bg-white">
-        <div className="border-b border-gray-100 px-4 py-3">
-          <h3 className="text-xs font-bold uppercase tracking-wider text-gray-400">Inspector</h3>
-          <p className="mt-0.5 text-xs text-gray-500">Form Element Properties</p>
+      <aside className="flex h-full w-80 max-w-full shrink-0 flex-col border-l border-gray-200 bg-white">
+        <div className="flex items-start justify-between gap-2 border-b border-gray-100 px-4 py-3">
+          <div>
+            <h3 className="text-sm font-bold text-gray-900">Configuration</h3>
+            <p className="mt-0.5 text-[11px] text-gray-500">Options for this form builder</p>
+          </div>
+          {onClose && (
+            <button type="button" onClick={onClose} title="Close configuration" className="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700">
+              <X className="h-4 w-4" />
+            </button>
+          )}
         </div>
-        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
-          <MousePointerClick className="h-7 w-7 text-gray-300" />
-          <p className="text-xs font-semibold text-gray-700">No element selected</p>
-          <p className="max-w-[200px] text-[11px] leading-relaxed text-gray-400">
-            Click any field, section heading, or form group on the canvas to configure properties and condition rules.
-          </p>
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
+          <section className="flex flex-col gap-2">
+            <h4 className="text-[11px] font-bold uppercase tracking-wider text-gray-500">Canvas</h4>
+            <label className="flex items-start justify-between gap-3 rounded-md border border-gray-200 px-3 py-2.5">
+              <span>
+                <span className="block text-xs font-semibold text-gray-900">Show grid lines</span>
+                <span className="mt-0.5 block text-[11px] leading-snug text-gray-500">
+                  Dashed cells behind the form so you can see where a field sits.
+                </span>
+              </span>
+              <input
+                type="checkbox"
+                className="mt-0.5 h-4 w-4 shrink-0 accent-blue-600"
+                checked={showGrid}
+                onChange={(e) => onShowGridChange?.(e.target.checked)}
+              />
+            </label>
+          </section>
+          <section className="flex flex-col gap-2">
+            <h4 className="text-[11px] font-bold uppercase tracking-wider text-gray-500">Form</h4>
+            {onOpenHistory && (
+              <button
+                type="button"
+                onClick={onOpenHistory}
+                className="flex items-center gap-2 rounded-md border border-gray-200 px-3 py-2.5 text-left text-xs font-semibold text-gray-800 hover:bg-gray-50"
+              >
+                <History className="h-3.5 w-3.5 text-gray-500" />
+                History
+              </button>
+            )}
+            {onOpenJson && (
+              <button
+                type="button"
+                onClick={onOpenJson}
+                className="flex items-center gap-2 rounded-md border border-gray-200 px-3 py-2.5 text-left text-xs font-semibold text-gray-800 hover:bg-gray-50"
+              >
+                <Code2 className="h-3.5 w-3.5 text-gray-500" />
+                JSON
+              </button>
+            )}
+            {onDeleteForm && (
+              <button
+                type="button"
+                onClick={onDeleteForm}
+                disabled={deletingForm}
+                className="flex items-center gap-2 rounded-md border border-red-200 px-3 py-2.5 text-left text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50"
+              >
+                {deletingForm ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+                Delete form layout
+              </button>
+            )}
+          </section>
         </div>
       </aside>
     );
@@ -1206,9 +1303,9 @@ export function FormInspector({
     );
 
     return (
-      <aside className="flex w-80 shrink-0 flex-col border-l border-gray-200 bg-white">
+      <aside className="flex h-full w-80 max-w-full shrink-0 flex-col border-l border-gray-200 bg-white">
         {/* Title: Inline Editable Group Label */}
-        <div className="px-4 pt-3.5 pb-1">
+        <div className="flex items-start gap-1 px-4 pt-3.5 pb-1">
           <input
             type="text"
             value={selectedItem.label ?? selectedItem.groupTitle ?? ''}
@@ -1216,8 +1313,13 @@ export function FormInspector({
               onPatchItem(selectedItem.i, { label: e.target.value, groupTitle: e.target.value })
             }
             placeholder="Untitled Form Group"
-            className="w-full rounded bg-transparent px-1.5 py-1 text-sm font-bold text-purple-900 placeholder:text-gray-400 hover:bg-gray-50 focus:bg-white focus:outline-none focus:ring-1 focus:ring-purple-500 transition-colors"
+            className="min-w-0 flex-1 rounded bg-transparent px-1.5 py-1 text-sm font-bold text-purple-900 placeholder:text-gray-400 hover:bg-gray-50 focus:bg-white focus:outline-none focus:ring-1 focus:ring-purple-500 transition-colors"
           />
+          {onClose && (
+            <button type="button" onClick={onClose} title="Close field settings" className="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700">
+              <X className="h-4 w-4" />
+            </button>
+          )}
         </div>
 
         <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto p-4">
@@ -1237,6 +1339,7 @@ export function FormInspector({
           {/* Conditional Logic Section */}
           <div className="border-t border-gray-100 pt-3">
             <FormConditionSelector
+              key={selectedItem.i}
               condition={selectedItem.visibilityCondition ?? selectedItem.visibility_condition}
               conditions={conditions}
               entityType={entityType}
@@ -1324,22 +1427,28 @@ export function FormInspector({
     );
 
     return (
-      <aside className="flex w-80 shrink-0 flex-col border-l border-gray-200 bg-white">
+      <aside className="flex h-full w-80 max-w-full shrink-0 flex-col border-l border-gray-200 bg-white">
         {/* Title: Inline Editable Section Label */}
-        <div className="px-4 pt-3.5 pb-1">
+        <div className="flex items-start gap-1 px-4 pt-3.5 pb-1">
           <input
             type="text"
             value={selectedItem.label ?? ''}
             onChange={(e) => onPatchItem(selectedItem.i, { label: e.target.value })}
             placeholder="Section Heading"
-            className="w-full rounded bg-transparent px-1.5 py-1 text-sm font-bold text-indigo-900 placeholder:text-gray-400 hover:bg-gray-50 focus:bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500 transition-colors"
+            className="min-w-0 flex-1 rounded bg-transparent px-1.5 py-1 text-sm font-bold text-indigo-900 placeholder:text-gray-400 hover:bg-gray-50 focus:bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500 transition-colors"
           />
+          {onClose && (
+            <button type="button" onClick={onClose} title="Close field settings" className="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700">
+              <X className="h-4 w-4" />
+            </button>
+          )}
         </div>
 
         <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto p-4">
           {/* Conditional Logic Section */}
           <div className="border-t border-gray-100 pt-3">
             <FormConditionSelector
+              key={selectedItem.i}
               condition={selectedItem.visibilityCondition ?? selectedItem.visibility_condition}
               conditions={conditions}
               entityType={entityType}
@@ -1444,16 +1553,26 @@ export function FormInspector({
   const hasGroup = Boolean(selectedItem.groupId);
 
   return (
-    <aside className="flex w-80 shrink-0 flex-col border-l border-gray-200 bg-white">
+    <aside className="flex h-full w-80 max-w-full shrink-0 flex-col border-l border-gray-200 bg-white">
       {/* Panel Title: Inline Editable Field Label */}
-      <div className="px-4 pt-3.5 pb-1">
+      <div className="flex items-start gap-1 px-4 pt-3.5 pb-1">
         <input
           type="text"
-          value={selectedItem.label ?? ''}
-          onChange={(e) => onPatchItem(selectedItem.i, { label: e.target.value })}
+          value={registryFieldLabel(selectedItem, fields)}
+          readOnly={Boolean((fields.find((field) => field.field_name === selectedItem.fieldName)?.label || '').trim())}
+          title="This label comes from the entity field."
+          onChange={(e) => {
+            if ((fields.find((field) => field.field_name === selectedItem.fieldName)?.label || '').trim()) return;
+            onPatchItem(selectedItem.i, { label: e.target.value });
+          }}
           placeholder="Untitled Field"
-          className="w-full rounded bg-transparent px-1.5 py-1 text-sm font-bold text-gray-900 placeholder:text-gray-400 hover:bg-gray-50 focus:bg-white focus:outline-none focus:ring-1 focus:ring-blue-500 transition-colors"
+          className="min-w-0 flex-1 rounded bg-transparent px-1.5 py-1 text-sm font-bold text-gray-900 placeholder:text-gray-400 read-only:cursor-default hover:bg-gray-50 focus:bg-white focus:outline-none focus:ring-1 focus:ring-blue-500 read-only:hover:bg-transparent read-only:focus:ring-0 transition-colors"
         />
+        {onClose && (
+          <button type="button" onClick={onClose} title="Close field settings" className="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700">
+            <X className="h-4 w-4" />
+          </button>
+        )}
       </div>
 
       {/* Single Continuous Panel with 1-Level Progressive Sections */}
@@ -1471,6 +1590,26 @@ export function FormInspector({
           </div>
         </InspectorField>
 
+        {fieldType === 'entity_reference' && (
+          <InspectorField label="Points at">
+            {(() => {
+              const registered = fields.find((field) => field.field_name === selectedItem.fieldName);
+              const target = (registered?.reference_entity_type || '').trim();
+              const entity = entityTypes.find((item) => item.name === target);
+              const name = target ? (entity?.display_name || catalogLabel(target)) : 'Not chosen';
+              const count = registered?.reference_multiple ? 'Many' : 'One';
+              return (
+                <div>
+                  <div className="rounded-md border border-gray-200 bg-gray-100 px-2 py-1.5 text-xs text-gray-700">
+                    {target ? `${name} · ${count}` : name}
+                  </div>
+                  <p className="mt-1 text-[10px] text-gray-400">Set on the entity field. This form uses that choice.</p>
+                </div>
+              );
+            })()}
+          </InspectorField>
+        )}
+
         {/* Placeholder (if plain text / number input) */}
         {!isOptionsType && !isFileType && !isTableType && (
           <InspectorField label="Placeholder / Prompt">
@@ -1482,6 +1621,71 @@ export function FormInspector({
             />
           </InspectorField>
         )}
+
+        {supportsInputAffix(fieldType) && (() => {
+          const prefix = (selectedItem.inputPrefix ?? selectedItem.input_prefix ?? '').trim();
+          const suffix = (selectedItem.inputSuffix ?? selectedItem.input_suffix ?? '').trim();
+          const showAffix = Boolean(prefix || suffix) || affixOpenId === selectedItem.i;
+          return (
+            <div className="flex flex-col gap-2 border-t border-gray-100 pt-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-gray-700">
+                    Prefix &amp; Suffix
+                  </span>
+                  <InfoTooltip text="Fixed text beside the value, such as $ or KG. It is not saved with the record." />
+                </div>
+                {!showAffix ? (
+                  <button
+                    type="button"
+                    onClick={() => setAffixOpenId(selectedItem.i)}
+                    title="Add a prefix or suffix"
+                    className="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700 transition-colors"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onPatchItem(selectedItem.i, { inputPrefix: null, inputSuffix: null });
+                      setAffixOpenId(null);
+                    }}
+                    title="Remove prefix and suffix"
+                    className="rounded p-1 text-gray-400 hover:bg-red-50 hover:text-red-600 transition-colors"
+                  >
+                    <Minus className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+              {showAffix && (
+                <div className="flex flex-col gap-2">
+                  <div className="grid grid-cols-2 gap-2">
+                    <InspectorField label="Prefix">
+                      <input
+                        value={selectedItem.inputPrefix ?? selectedItem.input_prefix ?? ''}
+                        onChange={(e) => onPatchItem(selectedItem.i, { inputPrefix: e.target.value })}
+                        placeholder="e.g. $"
+                        className={INPUT_CLS}
+                      />
+                    </InspectorField>
+                    <InspectorField label="Suffix">
+                      <input
+                        value={selectedItem.inputSuffix ?? selectedItem.input_suffix ?? ''}
+                        onChange={(e) => onPatchItem(selectedItem.i, { inputSuffix: e.target.value })}
+                        placeholder="e.g. KG"
+                        className={INPUT_CLS}
+                      />
+                    </InspectorField>
+                  </div>
+                  <p className="text-[10px] leading-snug text-gray-400">
+                    Shown beside the box. The saved value is only what the person types.
+                  </p>
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* -------------------------------------------------------------------
             High-Level Section 1A: Table Configuration (Progressive 1-Level)
@@ -1551,12 +1755,13 @@ export function FormInspector({
               </div>
 
               {/* Row rules subtext if configured */}
-              {(selectedItem.minRows || selectedItem.maxRows || selectedItem.allowAddRows === false || selectedItem.allowDeleteRows === false) && (
+              {(selectedItem.minRows || selectedItem.maxRows || selectedItem.allowAddRows === false || selectedItem.allowDeleteRows === false || selectedItem.showSerialNumber || selectedItem.show_serial_number) && (
                 <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 border-t border-gray-200/60 pt-1 text-[10px] text-gray-500">
                   {selectedItem.minRows ? <span>Min: {selectedItem.minRows}</span> : null}
                   {selectedItem.maxRows ? <span>Max: {selectedItem.maxRows}</span> : null}
                   {selectedItem.allowAddRows === false ? <span>Add: disabled</span> : null}
                   {selectedItem.allowDeleteRows === false ? <span>Delete: disabled</span> : null}
+                  {(selectedItem.showSerialNumber || selectedItem.show_serial_number) ? <span>Serial numbers</span> : null}
                 </div>
               )}
             </div>
@@ -1752,6 +1957,7 @@ export function FormInspector({
         ------------------------------------------------------------------- */}
         <div className="border-t border-gray-100 pt-3">
           <FormConditionSelector
+            key={selectedItem.i}
             condition={selectedItem.visibilityCondition ?? selectedItem.visibility_condition}
             conditions={conditions}
             entityType={entityType}
@@ -2012,6 +2218,7 @@ export function FormInspector({
           allowAddRows={selectedItem.allowAddRows ?? true}
           allowDeleteRows={selectedItem.allowDeleteRows ?? true}
           emptyStateText={selectedItem.emptyStateText}
+          showSerialNumber={Boolean(selectedItem.showSerialNumber ?? selectedItem.show_serial_number)}
           anchorY={modalAnchorY}
           onSave={(patch) => onPatchItem(selectedItem.i, patch)}
           onClose={() => setActiveModal(null)}
@@ -2053,6 +2260,7 @@ export function FormInspector({
           h={selectedItem.h}
           cols={cols}
           required={selectedItem.required}
+          minRows={minRowsForItem(selectedItem)}
           showPlaceholder={!isOptionsType && !isFileType && !isTableType}
           anchorY={modalAnchorY}
           onSave={(patch) => onPatchItem(selectedItem.i, patch)}

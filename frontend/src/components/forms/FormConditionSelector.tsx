@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from 'react';
 import {
   ShieldCheck,
   Plus,
+  Minus,
   Info,
   ChevronDown,
   Layers,
@@ -84,37 +85,53 @@ export function FormConditionSelector({
     });
   };
 
+  const [revealed, setRevealed] = useState(isEnabled);
+  const showConfig = revealed || isEnabled;
+
   const handleClear = () => {
+    setRevealed(false);
     onChange(null);
   };
 
-  const isReadOnlyAction = action === 'readonly' || action === 'editable';
-
   return (
-    <div className="flex flex-col gap-2.5 rounded-lg border border-gray-200 bg-gray-50/50 p-3">
-      {/* Header with Title & Info Hover Tooltip */}
+    <div className="flex flex-col gap-2">
       <div className="flex items-center justify-between">
-        <span className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-gray-500">
-          <ShieldCheck className="h-3.5 w-3.5 text-blue-700" />
-          Conditional Logic
+        <div className="flex items-center gap-1.5">
+          <ShieldCheck className="h-3.5 w-3.5 text-gray-500" />
+          <span className="text-[11px] font-bold uppercase tracking-wider text-gray-700">
+            Conditional Logic
+          </span>
           <span className="group relative inline-flex items-center">
-            <Info className="h-3.5 w-3.5 cursor-default text-gray-400 transition-colors hover:text-gray-600" />
-            <span className="pointer-events-none absolute left-0 top-full z-50 mt-1.5 hidden w-64 rounded-md border border-gray-700 bg-slate-900 px-2.5 py-2 text-[11px] font-medium normal-case leading-snug text-white shadow-2xl group-hover:block">
-              Linked from the central <strong>Conditions Module</strong>. Dynamic visibility and read-only rules update live everywhere when conditions are edited.
+            <Info className="h-3 w-3 cursor-default text-gray-400 transition-colors hover:text-gray-600" />
+            <span className="pointer-events-none absolute left-0 top-full z-50 mt-1 hidden w-56 rounded-md border border-gray-700 bg-slate-900 px-2 py-1.5 text-[10px] font-medium normal-case leading-snug text-white shadow-xl group-hover:block">
+              Link a condition to show, hide, or lock this field.
             </span>
           </span>
-        </span>
+        </div>
 
-        {isEnabled && (
+        {!showConfig ? (
+          <button
+            type="button"
+            onClick={() => setRevealed(true)}
+            title="Link a condition"
+            className="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700 transition-colors"
+          >
+            <Plus className="h-3.5 w-3.5" />
+          </button>
+        ) : (
           <button
             type="button"
             onClick={handleClear}
-            className="text-[10px] font-medium text-gray-400 hover:text-red-600 hover:underline"
+            title={isEnabled ? 'Remove condition' : 'Hide condition link'}
+            className="rounded p-1 text-gray-400 hover:bg-red-50 hover:text-red-600 transition-colors"
           >
-            Clear
+            <Minus className="h-3.5 w-3.5" />
           </button>
         )}
       </div>
+
+      {showConfig && (
+      <div className="flex flex-col gap-2.5">
 
       {/* Inherited Group Condition Banner (if applicable) */}
       {inheritedGroupCondition && (
@@ -299,6 +316,8 @@ export function FormConditionSelector({
             </div>
           )}
         </div>
+      )}
+      </div>
       )}
     </div>
   );

@@ -20,6 +20,7 @@ class EntityTypeDefinition(Base):
     statuses = Column(JSON, nullable=False, default=list)  # Lifecycle Status Domain e.g. [{'id': 'DRAFT', 'label': 'Draft', 'category': 'draft'}]
     children = Column(JSON, nullable=False, default=list)  # [{entity_type, link_field}] child records edited on this record
     list_columns = Column(JSON, nullable=False, default=list)  # [{source, key}] records-list columns; empty uses the generic columns
+    validation_conditions = Column(JSON, nullable=False, default=list)  # condition ids that must pass before a record is kept
     created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
     updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
 
@@ -35,6 +36,7 @@ class EntityTypeDefinition(Base):
             "statuses": self.statuses or [],
             "children": self.children or [],
             "list_columns": self.list_columns or [],
+            "validation_conditions": self.validation_conditions or [],
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
         }

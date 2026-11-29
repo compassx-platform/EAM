@@ -48,8 +48,13 @@ function piecesFrom(value: unknown): PrintPiece[] {
     const record = value as Record<string, unknown>;
     const src = typeof record.dataUrl === 'string' ? record.dataUrl : typeof record.src === 'string' ? record.src : '';
     const name = String(record.name || record.file_name || record.filename || record.title || '').trim();
-    if (src.startsWith('data:image')) return [{ type: 'image', src, alt: name || 'Image' }];
-    if (name) return [{ type: 'text', text: name }];
+    const description = String(record.description || '').trim();
+    if (src.startsWith('data:image')) {
+      const pieces: PrintPiece[] = [{ type: 'image', src, alt: description || name || 'Image' }];
+      if (description) pieces.unshift({ type: 'text', text: description });
+      return pieces;
+    }
+    if (name) return [{ type: 'text', text: description ? `${name} — ${description}` : name }];
     const asset = String(record.asset_id || record.assetnum || '').trim();
     if (asset) return [{ type: 'text', text: asset }];
   }

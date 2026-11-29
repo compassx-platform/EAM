@@ -1,5 +1,6 @@
+import json
 from datetime import datetime, time as dt_time
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Tuple
 from sqlalchemy.orm import Session
 from backend.models.field_registry import EntityField
 from backend.models.forms import EntityForm
@@ -15,6 +16,80 @@ TEXT_LIKE = {"text", "long_text", "email", "phone", "url"}
 DATE_LIKE = {"date", "datetime"}
 # Single-choice types validated against the field's option set.
 SELECT_VALUE_TYPES = {"select", "selection", "dropdown"}
+
+
+def _reference_entries(val: Any, multiple: bool) -> List[Tuple[str, str]]:
+    """Ids stored on a reference field. Asset values may also carry a site id."""
+    raw = val
+    if isinstance(val, str):
+        text = val.strip()
+        if not text:
+            return []
+        if text[0] in "[{":
+            try:
+                raw = json.loads(text)
+            except json.JSONDecodeError:
+                raw = text
+        else:
+            raw = text
+    rows = raw if isinstance(raw, list) else [raw]
+    if not multiple and len(rows) > 1:
+        rows = rows[:1]
+    entries: List[Tuple[str, str]] = []
+    for item in rows:
+        if isinstance(item, dict):
+            ident = item.get("asset_id") or item.get("id") or item.get("classstructure_id") or item.get("company") or item.get("person_id")
+            site = item.get("site_id") or ""
+            if ident and str(ident).strip():
+                entries.append((str(ident).strip(), str(site).strip()))
+        elif item is not None and str(item).strip():
+            entries.append((str(item).strip(), ""))
+    return entries
+
+
+def _require_reference(db: Session, field_name: str, target: str, ident: str, site_id: str) -> None:
+    if target == "person":
+        from backend.models.person import Person
+        person = db.query(Person).filter(Person.person_id == ident.strip().upper()).first()
+        if not person:
+            raise FieldValidationError(f"Referenced person '{ident}' does not exist", field_name=field_name)
+        if person.status != "ACTIVE":
+            raise FieldValidationError(f"Referenced person '{ident}' is not ACTIVE", field_name=field_name)
+        return
+    if target == "person_group":
+        from backend.models.person import PersonGroup
+        group = db.query(PersonGroup).filter(PersonGroup.group_name == ident.strip().upper()).first()
+        if not group:
+            raise FieldValidationError(f"Referenced person group '{ident}' does not exist", field_name=field_name)
+        return
+    if target == "asset":
+        from backend.models.asset_hierarchy import Asset
+        query = db.query(Asset).filter(Asset.asset_id == ident.strip())
+        if site_id:
+            query = query.filter(Asset.site_id == site_id.strip())
+        if query.first() is None:
+            raise FieldValidationError(f"Referenced asset '{ident}' does not exist", field_name=field_name)
+        return
+    if target == "classification":
+        from backend.models.classification import Classification
+        row = db.query(Classification).filter(Classification.classstructure_id == ident.strip().upper()).first()
+        if row is None:
+            raise FieldValidationError(f"Referenced classification '{ident}' does not exist", field_name=field_name)
+        return
+    if target == "company":
+        from backend.models.organization import CompanyOrg
+        row = db.query(CompanyOrg).filter(CompanyOrg.company == ident.strip().upper()).first()
+        if row is None:
+            raise FieldValidationError(f"Referenced company '{ident}' does not exist", field_name=field_name)
+        return
+    if target:
+        from backend.models.entities import DynamicEntity
+        row = db.query(DynamicEntity).filter(
+            DynamicEntity.entity_type == target,
+            DynamicEntity.id == ident.strip(),
+        ).first()
+        if not row:
+            raise FieldValidationError(f"Referenced {target} '{ident}' does not exist", field_name=field_name)
 
 def _valid_options(field: EntityField, db: Session, form_item: Optional[dict] = None) -> List[str]:
     """Options for a select-style field — resolved from the form layout item first
@@ -136,27 +211,49 @@ def validate_custom_fields(
                 raise FieldValidationError(f"Field '{f.field_name}' must be a valid time (HH:MM:SS), got '{val}'", field_name=f.field_name)
 
         elif f.field_type == "entity_reference":
-            if val:
-                ref_target = (f.reference_entity_type or "").strip().lower()
-                if ref_target == "person":
-                    from backend.models.person import Person
-                    target_pid = str(val).strip().upper()
-                    p = db.query(Person).filter(Person.person_id == target_pid).first()
-                    if not p:
-                        raise FieldValidationError(f"Referenced person '{val}' does not exist", field_name=f.field_name)
-                    if p.status != "ACTIVE":
-                        raise FieldValidationError(f"Referenced person '{val}' is not ACTIVE", field_name=f.field_name)
-                    cleaned_fields[f.field_name] = p.person_id
-                elif ref_target == "person_group":
-                    from backend.models.person import PersonGroup
-                    target_gname = str(val).strip().upper()
-                    g = db.query(PersonGroup).filter(PersonGroup.group_name == target_gname).first()
-                    if not g:
-                        raise FieldValidationError(f"Referenced person group '{val}' does not exist", field_name=f.field_name)
-                    cleaned_fields[f.field_name] = g.group_name
-                else:
-                    cleaned_fields[f.field_name] = str(val)
-            else:
-                cleaned_fields[f.field_name] = None
+            multiple = bool(getattr(f, "reference_multiple", False))
+            entries = _reference_entries(val, multiple)
+            if not entries:
+                cleaned_fields[f.field_name] = "[]" if multiple else None
+                continue
+            ref_target = (f.reference_entity_type or "").strip().lower()
+            for ident, site_id in entries:
+                _require_reference(db, f.field_name, ref_target, ident, site_id)
+            cleaned_fields[f.field_name] = val
 
+    _enforce_validation_conditions(db, entity_type, cleaned_fields)
     return cleaned_fields
+
+
+def _subject_field(definition: Optional[dict]) -> Optional[str]:
+    for rule in (definition or {}).get("rules") or []:
+        if not isinstance(rule, dict):
+            continue
+        if "group" in rule:
+            found = _subject_field(rule.get("group") or {})
+            if found:
+                return found
+            continue
+        field = str(rule.get("field") or "").strip()
+        if field:
+            return field
+    return None
+
+
+def _enforce_validation_conditions(db: Session, entity_type: str, custom_fields: Dict[str, Any]) -> None:
+    """A condition attached to the entity must pass before the record is kept."""
+    from backend.models.conditions import ConditionDefinition
+    from backend.models.entity_type import EntityTypeDefinition
+    from backend.services.condition_evaluator import evaluate_condition
+
+    et = db.query(EntityTypeDefinition).filter(EntityTypeDefinition.name == entity_type.lower()).first()
+    ids = list((et.validation_conditions or []) if et else [])
+    if not ids:
+        return
+    for cid in ids:
+        cond = db.query(ConditionDefinition).filter(ConditionDefinition.id == cid).first()
+        if not cond:
+            continue
+        result = evaluate_condition(db, cond, custom_fields, actor_id="", actor_type="human", actor_roles=[])
+        if not result.passed:
+            raise FieldValidationError(result.label, field_name=_subject_field(cond.definition))

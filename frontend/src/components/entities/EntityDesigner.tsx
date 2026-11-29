@@ -3,8 +3,6 @@ import {
   ArrowLeft,
   CheckCircle2,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   ChevronUp,
   ClipboardList,
   Columns3,
@@ -33,7 +31,8 @@ import {
   isListField,
   type ListColumn,
 } from '../../lib/listColumns';
-import type { EntityTypeDefinition, EntityTypeVersion, EntityField, EntityFieldInput, EntityLifecycleStatus } from '../../types';
+import { CATALOG_TARGETS, catalogLabel } from '../../lib/catalogTargets';
+import type { ConditionDefinition, EntityTypeDefinition, EntityTypeVersion, EntityField, EntityFieldInput, EntityLifecycleStatus } from '../../types';
 
 const DEFAULT_LIFECYCLE_STATUSES: EntityLifecycleStatus[] = [
   { id: 'DRAFT', label: 'Draft', category: 'draft' },
@@ -69,14 +68,17 @@ const FIELD_TYPES: Array<{ value: EntityFieldInput['field_type']; label: string;
   { value: 'select', label: 'Select', hint: 'Pick one from options / published list (renders as dropdown)' },
   { value: 'selection', label: 'Radio choices', hint: 'Pick one from options shown as radio cards' },
   { value: 'checkbox_group', label: 'Checkbox group', hint: 'Pick multiple from options' },
-  { value: 'entity_reference', label: 'Link to Entity', hint: 'Reference another entity type record' },
+  { value: 'entity_reference', label: 'Reference', hint: 'Points at an asset, classification, company, person, or another entity. One or many is set on the field.' },
   { value: 'table', label: 'Table grid', hint: 'Dynamic multi-column row table (widget)' },
   { value: 'checklist', label: 'Checklist', hint: 'Operational checklist from a published Central List' },
   { value: 'file', label: 'Attachment', hint: 'Document or media upload (widget)' },
-  { value: 'asset', label: 'Asset', hint: 'One asset, chosen from a list or the location tree' },
-  { value: 'asset_table', label: 'Multiple assets', hint: 'Several assets, each chosen the same way' },
   { value: 'safety_plan', label: 'Safety plan', hint: 'Copies hazards and precautions onto this record' },
 ];
+
+const LEGACY_FIELD_TYPES: Record<string, string> = {
+  asset: 'Asset',
+  asset_table: 'Multiple assets',
+};
 
 interface DesignerRow {
   localId: string;
@@ -88,6 +90,8 @@ interface DesignerRow {
   blockers?: string[];
   autonumber_sequence: string | null;
   autonumber_level: 'organization' | 'site' | null;
+  reference_entity_type: string | null;
+  reference_multiple: boolean;
 }
 
 const RESERVED = new Set([
@@ -95,23 +99,24 @@ const RESERVED = new Set([
   'version_label', 'last_event_id', 'created_at', 'updated_at', '_workflow_status',
 ]);
 
-interface StepHeaderProps {
-  step: number;
-  icon: typeof Layers;
-  title: string;
-  desc: string;
-}
+type DesignerTab = 'details' | 'lifecycle' | 'children' | 'fields' | 'list' | 'review';
 
-function StepHeader({ step, icon: Icon, title, desc }: StepHeaderProps) {
+const DESIGNER_TABS: Array<{ id: DesignerTab; label: string }> = [
+  { id: 'details', label: 'Details' },
+  { id: 'lifecycle', label: 'Lifecycle' },
+  { id: 'children', label: 'Children' },
+  { id: 'fields', label: 'Fields' },
+  { id: 'list', label: 'Records list' },
+  { id: 'review', label: 'Review' },
+];
+
+function SectionIntro({ icon: Icon, title, desc }: { icon: typeof Layers; title: string; desc: string }) {
   return (
     <div className="mb-5 flex items-start gap-3">
       <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-gray-200 bg-white text-blue-700 shadow-2xs">
         <Icon className="h-4 w-4" />
       </div>
       <div>
-        <div className="flex items-center gap-2">
-          <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-gray-400">Step {step} of 3</span>
-        </div>
         <h2 className="text-sm font-bold text-gray-900">{title}</h2>
         <p className="mt-0.5 text-xs text-gray-500">{desc}</p>
       </div>
@@ -147,6 +152,8 @@ function rowToInput(r: DesignerRow): EntityFieldInput {
     required: r.required,
     autonumber_sequence: follows,
     autonumber_level: follows ? (r.autonumber_level || 'organization') : null,
+    reference_entity_type: r.field_type === 'entity_reference' ? (r.reference_entity_type || null) : null,
+    reference_multiple: r.field_type === 'entity_reference' ? Boolean(r.reference_multiple) : false,
   };
 }
 
@@ -156,7 +163,9 @@ function fieldChanged(existing: EntityField, inp: EntityFieldInput): boolean {
     Boolean(existing.required) !== Boolean(inp.required) ||
     (existing.label ?? '') !== (inp.label ?? '') ||
     (existing.autonumber_sequence ?? null) !== (inp.autonumber_sequence ?? null) ||
-    (existing.autonumber_level ?? null) !== (inp.autonumber_level ?? null)
+    (existing.autonumber_level ?? null) !== (inp.autonumber_level ?? null) ||
+    (existing.reference_entity_type ?? null) !== (inp.reference_entity_type ?? null) ||
+    Boolean(existing.reference_multiple) !== Boolean(inp.reference_multiple)
   );
 }
 
@@ -172,6 +181,8 @@ function fieldFromRegistry(f: EntityField): DesignerRow {
     blockers: f.blockers || [],
     autonumber_sequence: f.autonumber_sequence || null,
     autonumber_level: f.autonumber_level === 'site' ? 'site' : f.autonumber_level === 'organization' ? 'organization' : null,
+    reference_entity_type: f.reference_entity_type || null,
+    reference_multiple: Boolean(f.reference_multiple),
   };
 }
 
@@ -187,6 +198,8 @@ function baselineRows(): DesignerRow[] {
       blockers: [],
       autonumber_sequence: null,
       autonumber_level: null,
+      reference_entity_type: null,
+      reference_multiple: false,
     },
     {
       localId: 'description',
@@ -198,6 +211,8 @@ function baselineRows(): DesignerRow[] {
       blockers: [],
       autonumber_sequence: null,
       autonumber_level: null,
+      reference_entity_type: null,
+      reference_multiple: false,
     },
   ];
 }
@@ -208,7 +223,7 @@ interface EntityDesignerProps {
 
 export function EntityDesigner({ entityName }: EntityDesignerProps) {
   const isEdit = entityName !== null;
-  const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [tab, setTab] = useState<DesignerTab>('details');
   const [loading, setLoading] = useState(isEdit);
   const [saving, setSaving] = useState(false);
   const [created, setCreated] = useState<EntityTypeDefinition | null>(null);
@@ -223,6 +238,7 @@ export function EntityDesigner({ entityName }: EntityDesignerProps) {
   const [statuses, setStatuses] = useState<EntityLifecycleStatus[]>(DEFAULT_LIFECYCLE_STATUSES);
   const [children, setChildren] = useState<Array<{ entity_type: string; link_field: string }>>([]);
   const [listColumns, setListColumns] = useState<ListColumn[]>(DEFAULT_LIST_COLUMNS);
+  const [validationConditions, setValidationConditions] = useState<string[]>([]);
 
   // ---- fields ----
   const [rows, setRows] = useState<DesignerRow[]>(baselineRows);
@@ -233,7 +249,6 @@ export function EntityDesigner({ entityName }: EntityDesignerProps) {
   const [loadingVersions, setLoadingVersions] = useState(false);
 
   const [knownTypes, setKnownTypes] = useState<EntityTypeDefinition[]>([]);
-  const [sequenceNames, setSequenceNames] = useState<string[]>([]);
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
 
   const flash = useCallback((kind: 'ok' | 'err', text: string) => {
@@ -272,6 +287,8 @@ export function EntityDesigner({ entityName }: EntityDesignerProps) {
           blockers: [],
           autonumber_sequence: f.autonumber_sequence || null,
           autonumber_level: f.autonumber_level === 'site' ? 'site' : f.autonumber_level === 'organization' ? 'organization' : null,
+          reference_entity_type: f.reference_entity_type || null,
+          reference_multiple: Boolean(f.reference_multiple),
         }))
       );
     }
@@ -288,13 +305,9 @@ export function EntityDesigner({ entityName }: EntityDesignerProps) {
     let alive = true;
     const load = async () => {
       try {
-        const [types, sequences] = await Promise.all([
-          api.listEntityTypes().catch(() => []),
-          api.listAutonumbers().catch(() => []),
-        ]);
+        const types = await api.listEntityTypes().catch(() => []);
         if (!alive) return;
         setKnownTypes(types);
-        setSequenceNames([...new Set(sequences.map((row) => row.sequence_name))].sort());
 
         if (isEdit && entityName) {
           const [et, fields] = await Promise.all([
@@ -314,6 +327,7 @@ export function EntityDesigner({ entityName }: EntityDesignerProps) {
           }
           setChildren(et.children || []);
           setListColumns(et.list_columns && et.list_columns.length > 0 ? et.list_columns : DEFAULT_LIST_COLUMNS);
+          setValidationConditions(et.validation_conditions || []);
           setOriginalFields(fields);
           setRows(fields.length > 0 ? fields.map(fieldFromRegistry) : baselineRows());
         }
@@ -365,6 +379,8 @@ export function EntityDesigner({ entityName }: EntityDesignerProps) {
         blockers: [],
         autonumber_sequence: null,
         autonumber_level: null,
+        reference_entity_type: null,
+        reference_multiple: false,
       },
     ]);
   };
@@ -402,54 +418,32 @@ export function EntityDesigner({ entityName }: EntityDesignerProps) {
         errors[r.localId] = 'Duplicate field name.';
         continue;
       }
+      if (r.field_type === 'entity_reference' && !(r.reference_entity_type || '').trim()) {
+        errors[r.localId] = 'Choose what this field points at.';
+        continue;
+      }
       seen.add(key);
     }
     setRowErrors(errors);
     return Object.keys(errors).length === 0;
   }, [rows]);
 
-  const validateStep = (s: 1 | 2 | 3): boolean => {
-    if (s === 1) {
-      if (metadataError) {
-        flash('err', metadataError);
-        return false;
-      }
-      return true;
-    }
-    if (s === 2) return validateFields();
-    return true;
-  };
-
-  const next = () => {
-    if (!validateStep(step)) return;
-    setStep((s) => (s === 1 ? 2 : 3) as 1 | 2 | 3);
-  };
-
-  const back = () => {
-    if (step === 1) {
-      navigate('/entities');
-      return;
-    }
-    setStep((s) => (s === 3 ? 2 : 1) as 1 | 2 | 3);
-  };
-
-  // ---- save ----
   const handleSave = async () => {
-    if (step >= 2 && !validateFields()) {
-      setStep(2);
-      flash('err', 'Fix the highlighted field errors before saving.');
+    if (metadataError) {
+      setTab('details');
+      flash('err', metadataError);
       return;
     }
-    if (metadataError) {
-      setStep(1);
-      flash('err', metadataError);
+    if (!validateFields()) {
+      setTab('fields');
+      flash('err', 'Fix the highlighted field errors before saving.');
       return;
     }
     const fieldInputs = rows.map(rowToInput);
     const fieldNames = new Set(fieldInputs.map((field) => field.field_name));
     const columns = listColumns.filter((column) => column.source === 'builtin' || fieldNames.has(column.key));
     if (columns.length === 0) {
-      setStep(2);
+      setTab('list');
       flash('err', 'Keep at least one column on the records list.');
       return;
     }
@@ -475,6 +469,7 @@ export function EntityDesigner({ entityName }: EntityDesignerProps) {
           statuses,
           children,
           list_columns: columns,
+          validation_conditions: validationConditions,
         });
         const updated = await api.getEntityType(entityName);
         setCreated(updated);
@@ -491,6 +486,7 @@ export function EntityDesigner({ entityName }: EntityDesignerProps) {
           statuses,
           children,
           list_columns: columns,
+          validation_conditions: validationConditions,
         });
         setCreated(createdEntity);
         if (createdEntity.version_label) setVersionLabel(createdEntity.version_label);
@@ -582,42 +578,34 @@ export function EntityDesigner({ entityName }: EntityDesignerProps) {
         </div>
       </div>
 
-      {/* Stepper */}
-      <div className="flex shrink-0 items-center gap-1 border-b border-gray-100 bg-gray-50/60 px-6 py-2.5">
-        {[
-          { n: 1, label: 'Entity' },
-          { n: 2, label: 'Fields' },
-          { n: 3, label: 'Review' },
-        ].map((s, idx) => (
-          <div key={s.n} className="flex items-center">
-            {idx > 0 && <ChevronRight className="mx-1 h-3.5 w-3.5 text-gray-300" />}
+      {!created && (
+        <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-gray-200 bg-white px-4">
+          {DESIGNER_TABS.map((item) => (
             <button
+              key={item.id}
               type="button"
-              onClick={() => (s.n < step ? setStep(s.n as 1 | 2 | 3) : undefined)}
-              className={`flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-semibold transition-colors ${
-                step === s.n ? 'bg-white text-gray-900 shadow-2xs border border-gray-200' : 'text-gray-500 hover:text-gray-800'
+              onClick={() => setTab(item.id)}
+              className={`shrink-0 border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors ${
+                tab === item.id
+                  ? 'border-blue-600 text-blue-700'
+                  : 'border-transparent text-gray-500 hover:text-gray-900'
               }`}
             >
-              <span
-                className={`flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-bold ${
-                  step > s.n ? 'bg-emerald-100 text-emerald-700' : step === s.n ? 'bg-blue-600 text-white' : 'bg-gray-200 text-gray-500'
-                }`}
-              >
-                {step > s.n ? <CheckCircle2 className="h-3 w-3" /> : s.n}
-              </span>
-              {s.label}
+              {item.label}
             </button>
+          ))}
+          <div className="ml-auto shrink-0 px-2 text-[11px] text-gray-400">
+            {rows.length} field{rows.length === 1 ? '' : 's'}
           </div>
-        ))}
-        <div className="ml-auto text-[11px] text-gray-400">{rows.length} field{rows.length === 1 ? '' : 's'} defined</div>
-      </div>
+        </div>
+      )}
 
-      {/* Body */}
       <div className="min-h-0 flex-1 overflow-y-auto bg-slate-50/40 p-6">
         {created ? (
           <SuccessPanel entity={created} isEdit={isEdit} />
-        ) : step === 1 ? (
+        ) : tab === 'details' || tab === 'lifecycle' || tab === 'children' ? (
           <Step1
+            section={tab}
             displayName={displayName}
             onDisplayName={setDisplayName}
             name={name}
@@ -635,8 +623,9 @@ export function EntityDesigner({ entityName }: EntityDesignerProps) {
             onChildren={setChildren}
             knownTypes={knownTypes}
           />
-        ) : step === 2 ? (
+        ) : tab === 'fields' || tab === 'list' ? (
           <Step2
+            section={tab}
             rows={rows}
             onPatch={patchRow}
             onAdd={addRow}
@@ -644,9 +633,10 @@ export function EntityDesigner({ entityName }: EntityDesignerProps) {
             knownTypes={knownTypes}
             errors={rowErrors}
             currentType={isEdit ? entityName : (autoSlug ? slugify(displayName) : slugify(name)) || undefined}
-            sequenceNames={sequenceNames}
             listColumns={listColumns}
             onListColumns={setListColumns}
+            validationConditions={validationConditions}
+            onValidationConditions={setValidationConditions}
           />
         ) : (
           <Step3
@@ -660,43 +650,6 @@ export function EntityDesigner({ entityName }: EntityDesignerProps) {
           />
         )}
       </div>
-
-      {/* Footer */}
-      {!created && (
-        <div className="flex h-14 shrink-0 items-center justify-between border-t border-gray-200 bg-white px-6">
-          <button
-            type="button"
-            onClick={back}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50 transition-colors"
-          >
-            <ChevronLeft className="h-3.5 w-3.5" />
-            {step === 1 ? 'Cancel' : 'Back'}
-          </button>
-          {step < 3 ? (
-            <button
-              type="button"
-              onClick={next}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-semibold text-white shadow-2xs hover:bg-blue-700 transition-colors"
-            >
-              Continue
-              <ChevronRight className="h-3.5 w-3.5" />
-            </button>
-          ) : (
-            <div className="flex items-center gap-2">
-              <span className="text-[11px] text-gray-400">Fields, forms, and workflows reference the same schema.</span>
-              <button
-                type="button"
-                onClick={handleSave}
-                disabled={saving}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-semibold text-white shadow-2xs hover:bg-blue-700 active:bg-blue-800 disabled:opacity-50 transition-colors"
-              >
-                {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : isEdit ? <Save className="h-3.5 w-3.5" /> : <Rocket className="h-3.5 w-3.5" />}
-                {saving ? 'Saving…' : isEdit ? 'Save Changes' : 'Save & Create'}
-              </button>
-            </div>
-          )}
-        </div>
-      )}
 
       {/* Entity Version History Modal */}
       {historyOpen && (
@@ -805,6 +758,7 @@ export function EntityDesigner({ entityName }: EntityDesignerProps) {
 // ---------------------------------------------------------------------------
 
 function Step1(p: {
+  section: 'details' | 'lifecycle' | 'children';
   displayName: string;
   onDisplayName: (v: string) => void;
   name: string;
@@ -822,9 +776,39 @@ function Step1(p: {
   onChildren: (rows: Array<{ entity_type: string; link_field: string }>) => void;
   knownTypes: EntityTypeDefinition[];
 }) {
+  if (p.section === 'lifecycle') {
+    return (
+      <div className="mx-auto max-w-2xl">
+        <SectionIntro
+          icon={ShieldCheck}
+          title="Lifecycle"
+          desc="The business statuses for this entity. Workflow nodes map onto these statuses."
+        />
+        <div className="rounded-xl border border-gray-200 bg-white p-5 shadow-2xs">
+          <LifecycleEditor statuses={p.statuses} onStatuses={p.onStatuses} />
+        </div>
+      </div>
+    );
+  }
+
+  if (p.section === 'children') {
+    return (
+      <div className="mx-auto max-w-2xl">
+        <SectionIntro
+          icon={Layers}
+          title="Child records"
+          desc="Rows of another entity edited on this record. Each child keeps its own workflow. The link field stores this record’s id."
+        />
+        <div className="rounded-xl border border-gray-200 bg-white p-5 shadow-2xs">
+          <ChildrenEditor children={p.children} onChildren={p.onChildren} knownTypes={p.knownTypes} />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="mx-auto max-w-2xl">
-      <StepHeader step={1} icon={Layers} title="Define the entity" desc="This is the core business object — the record type forms and workflows will operate on." />
+      <SectionIntro icon={Layers} title="Details" desc="The name, identifier, and icon for this record type." />
 
       <div className="mb-4 rounded-xl border border-gray-200 bg-white p-5 shadow-2xs">
         <div className="flex flex-col gap-4">
@@ -904,14 +888,23 @@ function Step1(p: {
               })}
             </div>
           </div>
+        </div>
+      </div>
+    </div>
+  );
+}
 
-          {/* Lifecycle Status Domain */}
-          <div className="flex flex-col gap-2 border-t border-gray-100 pt-4">
+function LifecycleEditor(p: {
+  statuses: EntityLifecycleStatus[];
+  onStatuses: (st: EntityLifecycleStatus[]) => void;
+}) {
+  return (
+          <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between">
               <div>
-                <label className="text-[11px] font-semibold text-gray-700">Lifecycle Statuses (Entity State Domain)</label>
+                <label className="text-[11px] font-semibold text-gray-700">Statuses</label>
                 <p className="text-[10px] text-gray-400">
-                  Standard high-level business statuses. Workflow nodes map to these statuses independently of node step names.
+                  High-level business statuses. Workflow nodes map to these statuses.
                 </p>
               </div>
               <button
@@ -987,13 +980,54 @@ function Step1(p: {
               ))}
             </div>
           </div>
+  );
+}
 
-          <div className="flex flex-col gap-2 border-t border-gray-100 pt-4">
+function linkableFields(fields: EntityField[]): EntityField[] {
+  return fields
+    .filter((field) => field.field_type === 'text' || field.field_type === 'entity_reference')
+    .slice()
+    .sort((a, b) => (a.label || a.field_name).localeCompare(b.label || b.field_name));
+}
+
+function ChildrenEditor(p: {
+  children: Array<{ entity_type: string; link_field: string }>;
+  onChildren: (rows: Array<{ entity_type: string; link_field: string }>) => void;
+  knownTypes: EntityTypeDefinition[];
+}) {
+  const [fieldsByType, setFieldsByType] = useState<Record<string, EntityField[]>>({});
+  const neededTypes = useMemo(
+    () => [...new Set(p.children.map((child) => child.entity_type).filter(Boolean))],
+    [p.children],
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    for (const entityType of neededTypes) {
+      if (Object.prototype.hasOwnProperty.call(fieldsByType, entityType)) continue;
+      api.listFields(entityType).then(
+        (fields) => {
+          if (cancelled) return;
+          setFieldsByType((prev) => (entityType in prev ? prev : { ...prev, [entityType]: fields }));
+        },
+        () => {
+          if (cancelled) return;
+          setFieldsByType((prev) => (entityType in prev ? prev : { ...prev, [entityType]: [] }));
+        },
+      );
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [neededTypes, fieldsByType]);
+
+  return (
+          <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between">
               <div>
-                <label className="text-[11px] font-semibold text-gray-700">Child records</label>
+                <label className="text-[11px] font-semibold text-gray-700">Linked child entities</label>
                 <p className="text-[10px] text-gray-400">
-                  Rows of another entity edited on this record. Each child keeps its own workflow. The link field stores this record's id.
+                  Pick the child entity and the field on it that stores this record’s id.
                 </p>
               </div>
               <button
@@ -1006,13 +1040,17 @@ function Step1(p: {
               </button>
             </div>
             <div className="flex flex-col gap-1.5">
-              {p.children.map((child, idx) => (
+              {p.children.map((child, idx) => {
+                const loaded = Boolean(child.entity_type) && child.entity_type in fieldsByType;
+                const options = loaded ? linkableFields(fieldsByType[child.entity_type] || []) : [];
+                const known = options.some((field) => field.field_name === child.link_field);
+                return (
                 <div key={idx} className="flex items-center gap-2">
                   <select
                     value={child.entity_type}
                     onChange={(e) => {
                       const updated = [...p.children];
-                      updated[idx] = { ...child, entity_type: e.target.value };
+                      updated[idx] = { entity_type: e.target.value, link_field: '' };
                       p.onChildren(updated);
                     }}
                     className="w-40 rounded border border-gray-200 bg-white px-2 py-1 text-[11px] text-gray-800 focus:border-blue-500 focus:outline-none"
@@ -1022,17 +1060,30 @@ function Step1(p: {
                       <option key={t.name} value={t.name}>{t.display_name}</option>
                     ))}
                   </select>
-                  <input
-                    type="text"
+                  <select
                     value={child.link_field}
+                    disabled={!child.entity_type || !loaded}
                     onChange={(e) => {
                       const updated = [...p.children];
                       updated[idx] = { ...child, link_field: e.target.value };
                       p.onChildren(updated);
                     }}
-                    placeholder="link field, e.g. parent_id"
-                    className="flex-1 rounded border border-gray-200 bg-white px-2 py-1 font-mono text-[11px] text-gray-800 focus:border-blue-500 focus:outline-none"
-                  />
+                    className="min-w-0 flex-1 rounded border border-gray-200 bg-white px-2 py-1 text-[11px] text-gray-800 focus:border-blue-500 focus:outline-none disabled:bg-gray-50 disabled:text-gray-400"
+                  >
+                    <option value="">
+                      {!child.entity_type ? 'Choose an entity first' : loaded ? 'Link field' : 'Loading fields…'}
+                    </option>
+                    {child.link_field && !known && (
+                      <option value={child.link_field}>{child.link_field}</option>
+                    )}
+                    {options.map((field) => (
+                      <option key={field.field_name} value={field.field_name}>
+                        {field.label && field.label !== field.field_name
+                          ? `${field.label} (${field.field_name})`
+                          : field.field_name}
+                      </option>
+                    ))}
+                  </select>
                   <button
                     type="button"
                     onClick={() => p.onChildren(p.children.filter((_, i) => i !== idx))}
@@ -1041,16 +1092,18 @@ function Step1(p: {
                     <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
-              ))}
+                );
+              })}
             </div>
+            {p.children.length === 0 && (
+              <p className="text-xs text-gray-400">No child records yet.</p>
+            )}
           </div>
-        </div>
-      </div>
-    </div>
   );
 }
 
 function Step2(p: {
+  section: 'fields' | 'list';
   rows: DesignerRow[];
   onPatch: (id: string, patch: Partial<DesignerRow>) => void;
   onAdd: () => void;
@@ -1058,13 +1111,27 @@ function Step2(p: {
   knownTypes: EntityTypeDefinition[];
   errors: Record<string, string>;
   currentType?: string;
-  sequenceNames: string[];
   listColumns: ListColumn[];
   onListColumns: (columns: ListColumn[]) => void;
+  validationConditions: string[];
+  onValidationConditions: (ids: string[]) => void;
 }) {
+  if (p.section === 'list') {
+    return (
+      <div className="mx-auto max-w-3xl">
+        <SectionIntro
+          icon={Columns3}
+          title="Records list"
+          desc="Choose which columns appear when someone opens this entity’s records."
+        />
+        <ListColumnPicker rows={p.rows} columns={p.listColumns} onChange={p.onListColumns} />
+      </div>
+    );
+  }
+
   return (
     <div className="mx-auto max-w-5xl">
-      <StepHeader step={2} icon={Columns3} title="Define fields" desc="These become the field registry — forms, workflow conditions, and the runtime console all reference this schema." />
+      <SectionIntro icon={Columns3} title="Fields" desc="The field registry. Forms, conditions, and records all use these fields." />
 
       <div className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-2xs">
         <table className="w-full border-collapse text-left text-xs">
@@ -1072,23 +1139,22 @@ function Step2(p: {
             <tr className="border-b border-gray-100 bg-gray-50/60 text-[10px] font-semibold uppercase tracking-wider text-gray-400">
               <th className="w-44 px-3 py-2">Field name</th>
               <th className="w-48 px-3 py-2">Label</th>
-              <th className="w-40 px-3 py-2">Type</th>
+              <th className="px-3 py-2">Type</th>
               <th className="w-14 px-3 py-2 text-center">Req</th>
               <th className="w-20 px-2 py-2" />
             </tr>
           </thead>
-          <tbody className="divide-y divide-gray-100">
-            {p.rows.map((r) => (
+          {p.rows.map((r) => (
+            <tbody key={r.localId} className="border-b border-gray-100">
               <FieldRow
-                key={r.localId}
                 row={r}
                 error={p.errors[r.localId]}
-                sequenceNames={p.sequenceNames}
+                knownTypes={p.knownTypes}
                 onPatch={(patch) => p.onPatch(r.localId, patch)}
                 onRemove={() => p.onRemove(r.localId)}
               />
-            ))}
-          </tbody>
+            </tbody>
+          ))}
         </table>
       </div>
 
@@ -1101,7 +1167,68 @@ function Step2(p: {
         Add field
       </button>
 
-      <ListColumnPicker rows={p.rows} columns={p.listColumns} onChange={p.onListColumns} />
+      <RecordChecks
+        entityType={p.currentType}
+        selected={p.validationConditions}
+        onChange={p.onValidationConditions}
+      />
+    </div>
+  );
+}
+
+function RecordChecks({
+  entityType,
+  selected,
+  onChange,
+}: {
+  entityType?: string;
+  selected: string[];
+  onChange: (ids: string[]) => void;
+}) {
+  const [conditions, setConditions] = useState<ConditionDefinition[]>([]);
+  useEffect(() => {
+    if (!entityType) return;
+    let alive = true;
+    api.listConditions(entityType)
+      .then((rows) => { if (alive) setConditions(rows); })
+      .catch(() => { if (alive) setConditions([]); });
+    return () => { alive = false; };
+  }, [entityType]);
+
+  const toggle = (id: string) => {
+    onChange(selected.includes(id) ? selected.filter((item) => item !== id) : [...selected, id]);
+  };
+
+  return (
+    <div className="mt-6 rounded-xl border border-gray-200 bg-white p-4 shadow-2xs">
+      <h3 className="text-sm font-semibold text-gray-900">Checks</h3>
+      <p className="mt-1 text-xs text-gray-500">
+        A checked condition must pass before a record of this entity is saved. The person sees the condition name on the field.
+      </p>
+      {!entityType ? (
+        <p className="mt-3 text-xs text-gray-400">Save the entity before choosing checks.</p>
+      ) : conditions.length === 0 ? (
+        <p className="mt-3 text-xs text-gray-400">No conditions for this entity yet. Write one under Conditions, then turn it on here.</p>
+      ) : (
+        <ul className="mt-3 flex flex-col gap-2">
+          {conditions.map((condition) => (
+            <li key={condition.id}>
+              <label className="flex items-start gap-2 text-xs text-gray-800">
+                <input
+                  type="checkbox"
+                  checked={selected.includes(condition.id)}
+                  onChange={() => toggle(condition.id)}
+                  className="mt-0.5 h-3.5 w-3.5 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                />
+                <span>
+                  <span className="font-medium">{condition.label}</span>
+                  {condition.description && <span className="mt-0.5 block text-[11px] text-gray-500">{condition.description}</span>}
+                </span>
+              </label>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }
@@ -1153,10 +1280,9 @@ function ListColumnPicker({
   };
 
   return (
-    <div className="mt-6 overflow-hidden rounded-xl border border-gray-200 bg-white shadow-2xs">
+    <div className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-2xs">
       <div className="border-b border-gray-100 px-4 py-3">
-        <div className="text-sm font-semibold text-gray-900">Records list</div>
-        <p className="mt-0.5 text-xs text-gray-500">Choose which columns appear when someone opens this entity’s records. At least one stays on.</p>
+        <p className="text-xs text-gray-500">At least one column stays on. Checked columns appear in the order shown.</p>
       </div>
       <ul className="divide-y divide-gray-100">
         {ordered.map(({ column, label }) => {
@@ -1201,7 +1327,7 @@ function ListColumnPicker({
 function FieldRow(p: {
   row: DesignerRow;
   error?: string;
-  sequenceNames: string[];
+  knownTypes: EntityTypeDefinition[];
   onPatch: (patch: Partial<DesignerRow>) => void;
   onRemove: () => void;
 }) {
@@ -1248,25 +1374,64 @@ function FieldRow(p: {
           />
         </td>
 
-        {/* Type */}
+        {/* Type. A reference keeps its target and how many it stores on this same line. */}
         <td className="px-3 py-2 align-middle">
-          <select
-            value={r.field_type}
-            onChange={(e) => {
-              const field_type = e.target.value as DesignerRow['field_type'];
-              p.onPatch(field_type === 'text'
-                ? { field_type }
-                : { field_type, autonumber_sequence: null, autonumber_level: null });
-            }}
-            disabled={r.pinned && r.field_name === 'description'}
-            className="w-full rounded-md border border-gray-300 bg-white px-2 py-1.5 text-xs text-gray-900 focus:border-blue-500 focus:outline-none disabled:cursor-not-allowed disabled:bg-gray-50 disabled:text-gray-500"
-          >
-            {FIELD_TYPES.map((t) => (
-              <option key={t.value} value={t.value}>
-                {t.label}
-              </option>
-            ))}
-          </select>
+          <div className={r.field_type === 'entity_reference' ? 'flex w-full items-center gap-1.5' : ''}>
+            <select
+              value={r.field_type}
+              onChange={(e) => {
+                const field_type = e.target.value as DesignerRow['field_type'];
+                p.onPatch(field_type === 'text'
+                  ? { field_type }
+                  : field_type === 'entity_reference'
+                  ? { field_type, autonumber_sequence: null, autonumber_level: null }
+                  : { field_type, autonumber_sequence: null, autonumber_level: null, reference_entity_type: null, reference_multiple: false });
+              }}
+              disabled={r.pinned && r.field_name === 'description'}
+              className={`${r.field_type === 'entity_reference' ? 'w-32 shrink-0' : 'w-full'} rounded-md border border-gray-300 bg-white px-2 py-1.5 text-xs text-gray-900 focus:border-blue-500 focus:outline-none disabled:cursor-not-allowed disabled:bg-gray-50 disabled:text-gray-500`}
+            >
+              {FIELD_TYPES.map((t) => (
+                <option key={t.value} value={t.value}>
+                  {t.label}
+                </option>
+              ))}
+              {LEGACY_FIELD_TYPES[r.field_type] && (
+                <option value={r.field_type}>{LEGACY_FIELD_TYPES[r.field_type]}</option>
+              )}
+            </select>
+            {r.field_type === 'entity_reference' && (
+              <>
+                <select
+                  aria-label="Points at"
+                  value={r.reference_entity_type || ''}
+                  onChange={(e) => p.onPatch({ reference_entity_type: e.target.value || null })}
+                  className="min-w-0 flex-1 rounded-md border border-gray-300 bg-white px-2 py-1.5 text-xs text-gray-900 focus:border-blue-500 focus:outline-none"
+                >
+                  <option value="">Choose…</option>
+                  {CATALOG_TARGETS.map((target) => (
+                    <option key={target.value} value={target.value}>{target.label}</option>
+                  ))}
+                  {r.reference_entity_type
+                    && !CATALOG_TARGETS.some((target) => target.value === r.reference_entity_type)
+                    && !p.knownTypes.some((entity) => entity.name === r.reference_entity_type) && (
+                    <option value={r.reference_entity_type}>{catalogLabel(r.reference_entity_type)}</option>
+                  )}
+                  {p.knownTypes.map((entity) => (
+                    <option key={entity.name} value={entity.name}>{entity.display_name || entity.name}</option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Stores"
+                  value={r.reference_multiple ? 'many' : 'one'}
+                  onChange={(e) => p.onPatch({ reference_multiple: e.target.value === 'many' })}
+                  className="w-[4.5rem] shrink-0 rounded-md border border-gray-300 bg-white px-2 py-1.5 text-xs text-gray-900 focus:border-blue-500 focus:outline-none"
+                >
+                  <option value="one">One</option>
+                  <option value="many">Many</option>
+                </select>
+              </>
+            )}
+          </div>
         </td>
 
         {/* Required */}
@@ -1317,43 +1482,6 @@ function FieldRow(p: {
           )}
         </td>
       </tr>
-      {r.field_type === 'text' && (
-        <tr className="bg-gray-50/40">
-          <td colSpan={5} className="px-3 pb-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[11px] text-gray-500">Number sequence</span>
-              <select
-                value={r.autonumber_sequence || ''}
-                onChange={(e) => {
-                  const autonumber_sequence = e.target.value || null;
-                  p.onPatch({
-                    autonumber_sequence,
-                    autonumber_level: autonumber_sequence ? (r.autonumber_level || 'organization') : null,
-                  });
-                }}
-                className="rounded-md border border-gray-300 bg-white px-2 py-1 text-xs text-gray-900"
-              >
-                <option value="">None</option>
-                {r.autonumber_sequence && !p.sequenceNames.includes(r.autonumber_sequence) && (
-                  <option value={r.autonumber_sequence}>{r.autonumber_sequence}</option>
-                )}
-                {p.sequenceNames.map((name) => (
-                  <option key={name} value={name}>{name}</option>
-                ))}
-              </select>
-              <select
-                value={r.autonumber_level || 'organization'}
-                disabled={!r.autonumber_sequence}
-                onChange={(e) => p.onPatch({ autonumber_level: e.target.value as 'organization' | 'site' })}
-                className="rounded-md border border-gray-300 bg-white px-2 py-1 text-xs text-gray-900 disabled:bg-gray-100 disabled:text-gray-400"
-              >
-                <option value="organization">Organization sequence</option>
-                <option value="site">Site sequence</option>
-              </select>
-            </div>
-          </td>
-        </tr>
-      )}
       {p.error && (
         <tr className="bg-red-50/40">
           <td colSpan={5} className="px-4 py-1.5 text-[11px] font-medium text-red-700">
@@ -1378,7 +1506,7 @@ function Step3(p: {
   const requiredCount = p.rows.filter((r) => r.required).length;
   return (
     <div className="mx-auto max-w-3xl">
-      <StepHeader step={3} icon={CheckCircle2} title="Review & create" desc="Confirm the entity schema, then save. You can keep refining fields, forms, and workflows afterwards." />
+      <SectionIntro icon={CheckCircle2} title="Review" desc="A summary of this entity. Save from the header whenever the configuration is ready." />
 
       <div className="mb-4 rounded-xl border border-gray-200 bg-white p-5 shadow-2xs">
         <div className="flex items-start justify-between gap-3">
@@ -1488,7 +1616,7 @@ function SuccessPanel({ entity, isEdit }: { entity: EntityTypeDefinition; isEdit
       </div>
       <h2 className="text-base font-bold text-gray-900">{isEdit ? 'Entity updated' : 'Entity created'}</h2>
       <p className="mt-1 text-xs text-gray-500">
-        <span className="font-mono font-semibold text-gray-700">{entity.name}</span> is ready. Fields are registered, so you can move to the next step.
+        <span className="font-mono font-semibold text-gray-700">{entity.name}</span> is ready. Open its form, workflow, or records.
       </p>
 
       <div className="mt-5 flex flex-col gap-2">

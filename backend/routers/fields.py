@@ -5,6 +5,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from backend.database import get_db
 from backend.models.field_registry import (
+    CATALOG_TARGETS,
     EntityField,
     FIELD_TYPES,
 )
@@ -30,6 +31,7 @@ class EntityFieldRequest(BaseModel):
     select_options: Optional[List[str]] = []
     option_list_key: Optional[str] = None
     reference_entity_type: Optional[str] = None
+    reference_multiple: bool = False
     autonumber_sequence: Optional[str] = None
     autonumber_level: Optional[str] = None
 
@@ -45,6 +47,21 @@ def _autonumber_binding(field_type: str, sequence: Optional[str], level: Optiona
     if not re.match(r"^[A-Z][A-Z0-9_]{0,49}$", name):
         raise HTTPException(status_code=400, detail="Sequence name must start with a letter and use only letters, numbers, and underscores.")
     return name, chosen
+
+
+def normalize_reference(db: Session, field_type: str, reference_entity_type: Optional[str], reference_multiple: bool):
+    """A reference field points at a catalog or an entity type, and stores one or many."""
+    if field_type != "entity_reference":
+        return None, False
+    target = (reference_entity_type or "").strip().lower()
+    if not target:
+        raise HTTPException(status_code=400, detail="Choose what this reference field points at.")
+    if target not in CATALOG_TARGETS:
+        from backend.models.entity_type import EntityTypeDefinition
+        exists = db.query(EntityTypeDefinition).filter(EntityTypeDefinition.name == target).first()
+        if not exists:
+            raise HTTPException(status_code=400, detail=f"Reference target '{target}' does not exist")
+    return target, bool(reference_multiple)
 
 
 def _field_refs_in(obj: Any, field_name: str, refs: List[str], where: str) -> None:
@@ -136,6 +153,9 @@ def create_or_update_field(req: EntityFieldRequest, db: Session = Depends(get_db
 
     option_list_key = (req.option_list_key or "").strip().lower() or None
     sequence, level = _autonumber_binding(req.field_type, req.autonumber_sequence, req.autonumber_level)
+    reference_entity_type, reference_multiple = normalize_reference(
+        db, req.field_type, req.reference_entity_type, req.reference_multiple
+    )
 
     entity_type = req.entity_type.lower()
     req.field_name = field_name
@@ -155,7 +175,8 @@ def create_or_update_field(req: EntityFieldRequest, db: Session = Depends(get_db
         field.required = req.required
         field.select_options = req.select_options if not option_list_key else None
         field.option_list_key = option_list_key
-        field.reference_entity_type = req.reference_entity_type
+        field.reference_entity_type = reference_entity_type
+        field.reference_multiple = reference_multiple
         field.autonumber_sequence = sequence
         field.autonumber_level = level
     else:
@@ -167,7 +188,8 @@ def create_or_update_field(req: EntityFieldRequest, db: Session = Depends(get_db
             required=req.required,
             select_options=req.select_options if not option_list_key else None,
             option_list_key=option_list_key,
-            reference_entity_type=req.reference_entity_type,
+            reference_entity_type=reference_entity_type,
+            reference_multiple=reference_multiple,
             autonumber_sequence=sequence,
             autonumber_level=level,
         )

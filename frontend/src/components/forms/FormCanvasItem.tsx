@@ -17,6 +17,7 @@ import {
   Folder,
   ListTree,
 } from 'lucide-react';
+import { FieldAffix, fieldAffixText } from './FieldAffix';
 import type {
   EntityFormItem,
   ResolvedList,
@@ -25,6 +26,7 @@ import type {
   VisibilityCondition,
 } from '../../types';
 import { formatConditionSummary } from '../../lib/conditions';
+import { CatalogPicker } from '../runtime/CatalogPicker';
 
 function ConditionPill({
   condition,
@@ -82,6 +84,10 @@ function SizeBadge({ w, h }: { w?: number; h?: number }) {
 
 interface FormCanvasItemProps {
   item: EntityFormItem;
+  /** Current entity-field label. Wins over the label copied onto the form. */
+  displayLabel?: string;
+  referenceTarget?: string;
+  referenceMultiple?: boolean;
   isSelected: boolean;
   value?: any;
   onChange?: (val: any) => void;
@@ -99,6 +105,9 @@ export const FormCanvasItem = forwardRef<HTMLDivElement, FormCanvasItemProps>(
   function FormCanvasItem(
     {
       item,
+      displayLabel,
+      referenceTarget,
+      referenceMultiple,
       isSelected,
       value,
       onChange,
@@ -231,10 +240,10 @@ export const FormCanvasItem = forwardRef<HTMLDivElement, FormCanvasItemProps>(
         ref={ref}
         style={style}
         onClick={() => onSelect(item.i)}
-        className={`${className ?? ''} group relative flex h-full w-full flex-col justify-center rounded-lg border p-1 transition-all select-none cursor-pointer ${
+        className={`${className ?? ''} group relative flex h-full w-full flex-col justify-start overflow-visible rounded-lg border bg-white/75 p-1 transition-all select-none cursor-pointer ${
           isSelected
-            ? 'border-blue-600 bg-blue-50/10 ring-2 ring-blue-100 shadow-xs'
-            : 'border-transparent hover:border-gray-200 hover:bg-gray-50/40'
+            ? 'border-blue-600 bg-blue-50/80 ring-2 ring-blue-100 shadow-xs'
+            : 'border-transparent hover:border-gray-200'
         }`}
         {...rest}
       >
@@ -243,8 +252,8 @@ export const FormCanvasItem = forwardRef<HTMLDivElement, FormCanvasItemProps>(
         {/* Field Top Label Row: Stacked Label, Info Icon, Metadata chips, Drag Handle at end */}
         <div className="flex items-center justify-between gap-1.5 mb-1.5 w-full">
           <div className="flex items-center gap-1.5 min-w-0">
-            <span className="truncate text-xs font-semibold text-gray-900" title={item.label || item.fieldName || item.i}>
-              {item.label || item.fieldName || item.i}
+            <span className="truncate text-xs font-semibold text-gray-900" title={displayLabel || item.label || item.fieldName || item.i}>
+              {displayLabel || item.label || item.fieldName || item.i}
             </span>
             {item.required && <span className="text-red-500 text-xs font-bold">*</span>}
             <Info className="h-3.5 w-3.5 text-gray-400 shrink-0" />
@@ -268,13 +277,15 @@ export const FormCanvasItem = forwardRef<HTMLDivElement, FormCanvasItemProps>(
           </div>
         </div>
 
-        {/* Live Interactive Widget */}
-        <div className="min-w-0 flex-1 w-full flex flex-col justify-center">
+        {/* Live Interactive Widget. Extra row height stays below the control, same as preview. */}
+        <div className="min-w-0 w-full flex-1">
           <ControlPreviewWidget
             item={item}
             value={value}
             onChange={onChange}
             resolvedList={resolvedList}
+            referenceTarget={referenceTarget}
+            referenceMultiple={referenceMultiple}
           />
         </div>
 
@@ -310,14 +321,22 @@ function ControlPreviewWidget({
   value,
   onChange,
   resolvedList,
+  referenceTarget,
+  referenceMultiple,
 }: {
   item: EntityFormItem;
   value?: any;
   onChange?: (val: any) => void;
   resolvedList?: ResolvedList | null;
+  referenceTarget?: string;
+  referenceMultiple?: boolean;
 }) {
   const type = item.fieldType || 'text';
   const hiddenSet = new Set(item.hiddenOptions || item.hidden_options || []);
+  const affix = fieldAffixText(item);
+  const adorn = (node: React.ReactNode) => (
+    <FieldAffix prefix={affix.prefix} suffix={affix.suffix}>{node}</FieldAffix>
+  );
 
   // 1. File Upload Dropzone
   if (type === 'file' || (type as string) === 'file_attachment' || (type as string) === 'attachment') {
@@ -368,7 +387,7 @@ function ControlPreviewWidget({
   // 2. Long text
   if (type === 'long_text') {
     const valStr = typeof value === 'string' ? value : '';
-    return (
+    return adorn(
       <textarea
         rows={Math.max(2, Math.round(((item.h || 3) * 40) / 28))}
         value={valStr}
@@ -376,7 +395,7 @@ function ControlPreviewWidget({
         onClick={(e) => e.stopPropagation()}
         placeholder={item.placeholder || 'Enter details…'}
         className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-xs text-gray-900 placeholder:text-gray-400 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600 shadow-2xs h-full min-h-[36px] resize-none leading-relaxed cursor-text"
-      />
+      />,
     );
   }
 
@@ -452,6 +471,11 @@ function ControlPreviewWidget({
     return (
       <div className="w-full overflow-hidden rounded-md border border-gray-300 bg-white text-xs text-gray-700 shadow-2xs" onClick={(e) => e.stopPropagation()}>
         <div className="flex border-b border-gray-200 bg-gray-50">
+          {(item.showSerialNumber || item.show_serial_number) && (
+            <span className="w-10 shrink-0 border-r border-gray-200 px-2 py-1.5 text-center font-medium text-gray-500">
+              No.
+            </span>
+          )}
           {(cols.length > 0 ? cols : ['(No columns)']).map((c, i) => (
             <span
               key={i}
@@ -598,7 +622,7 @@ function ControlPreviewWidget({
     const displayed = rawOptions.filter((o) => !hiddenSet.has(o));
     const currentVal = typeof value === 'string' ? value : '';
 
-    return (
+    return adorn(
       <div className="relative w-full" onClick={(e) => e.stopPropagation()}>
         <select
           value={currentVal}
@@ -614,7 +638,7 @@ function ControlPreviewWidget({
         </select>
         <Database className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-gray-400" />
         <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-gray-400" />
-      </div>
+      </div>,
     );
   }
 
@@ -670,9 +694,29 @@ function ControlPreviewWidget({
     );
   }
 
+  if (type === 'entity_reference') {
+    const target = referenceTarget || item.referenceEntityType || item.reference_entity_type || '';
+    if (!target) {
+      return (
+        <div className="w-full truncate rounded-md border border-dashed border-gray-300 bg-gray-50 px-3 py-2 text-xs text-gray-400">
+          Choose what this field points at on the entity
+        </div>
+      );
+    }
+    return (
+      <CatalogPicker
+        target={target}
+        multiple={referenceMultiple}
+        value={typeof value === 'string' ? value : ''}
+        onChange={(next) => onChange && onChange(next)}
+        placeholder={item.placeholder || 'Select record…'}
+      />
+    );
+  }
+
   // 9. Standard inputs (text, number, email, phone, url, date, time)
   const valStr = typeof value === 'string' || typeof value === 'number' ? String(value) : '';
-  return (
+  return adorn(
     <input
       type={type === 'number' ? 'number' : type === 'email' ? 'email' : type === 'date' ? 'date' : type === 'time' ? 'time' : 'text'}
       value={valStr}
@@ -680,6 +724,6 @@ function ControlPreviewWidget({
       onClick={(e) => e.stopPropagation()}
       placeholder={item.placeholder || (type === 'date' ? 'YYYY-MM-DD' : type === 'number' ? '0' : 'Text input…')}
       className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-xs text-gray-900 placeholder:text-gray-400 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600 shadow-2xs cursor-text"
-    />
+    />,
   );
 }

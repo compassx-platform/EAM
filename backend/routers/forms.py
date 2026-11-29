@@ -138,6 +138,10 @@ class FormItem(BaseModel):
     visibility_condition: Optional[Dict[str, Any]] = None
     visibilityCondition: Optional[Dict[str, Any]] = None
     placeholder: Optional[str] = None
+    input_prefix: Optional[str] = None
+    inputPrefix: Optional[str] = None
+    input_suffix: Optional[str] = None
+    inputSuffix: Optional[str] = None
     accept: Optional[str] = None
     max_file_size_mb: Optional[int] = None
     maxFileSizeMb: Optional[int] = None
@@ -151,7 +155,15 @@ class FormItem(BaseModel):
     allowDocModule: Optional[bool] = None
     doc_folder_filter: Optional[str] = None
     docFolderFilter: Optional[str] = None
+    reference_entity_type: Optional[str] = None
+    referenceEntityType: Optional[str] = None
+    show_serial_number: Optional[bool] = None
+    showSerialNumber: Optional[bool] = None
     model_config = ConfigDict(extra="allow")
+
+def _clean_affix(value: Optional[str]) -> Optional[str]:
+    text = (value or "").strip()
+    return text or None
 
 class EntityFormRequest(BaseModel):
     entity_type: str
@@ -359,6 +371,24 @@ def create_or_update_form(req: EntityFormRequest, db: Session = Depends(get_db))
                 if s and s not in hidden_options:
                     hidden_options.append(s)
 
+            reference_entity_type = None
+            if ft == "entity_reference":
+                registered = db.query(EntityField).filter(
+                    EntityField.entity_type == et,
+                    EntityField.field_name == name,
+                ).first()
+                if registered is None or registered.field_type != "entity_reference":
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Field '{name}' is not a reference field",
+                    )
+                reference_entity_type = (registered.reference_entity_type or "").strip().lower() or None
+                if not reference_entity_type:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Choose what '{name}' points at on the entity before placing it on a form",
+                    )
+
             cleaned.append({
                 "i": i,
                 "x": max(0, item.x),
@@ -385,6 +415,10 @@ def create_or_update_form(req: EntityFormRequest, db: Session = Depends(get_db))
                 "visibility_condition": vis_cond,
                 "visibilityCondition": vis_cond,
                 "placeholder": (item.placeholder or "").strip() or None,
+                "input_prefix": _clean_affix(item.inputPrefix or item.input_prefix),
+                "inputPrefix": _clean_affix(item.inputPrefix or item.input_prefix),
+                "input_suffix": _clean_affix(item.inputSuffix or item.input_suffix),
+                "inputSuffix": _clean_affix(item.inputSuffix or item.input_suffix),
                 "accept": (item.accept or "").strip() or None,
                 "max_file_size_mb": item.max_file_size_mb or item.maxFileSizeMb or None,
                 "maxFileSizeMb": item.max_file_size_mb or item.maxFileSizeMb or None,
@@ -398,6 +432,10 @@ def create_or_update_form(req: EntityFormRequest, db: Session = Depends(get_db))
                 "allowDocModule": bool(item.allow_doc_module if item.allow_doc_module is not None else (item.allowDocModule if item.allowDocModule is not None else True)),
                 "doc_folder_filter": (item.doc_folder_filter or item.docFolderFilter or "").strip() or None,
                 "docFolderFilter": (item.doc_folder_filter or item.docFolderFilter or "").strip() or None,
+                "reference_entity_type": reference_entity_type if ft == "entity_reference" else None,
+                "referenceEntityType": reference_entity_type if ft == "entity_reference" else None,
+                "show_serial_number": bool(item.showSerialNumber or item.show_serial_number) if ft == "table" else None,
+                "showSerialNumber": bool(item.showSerialNumber or item.show_serial_number) if ft == "table" else None,
             })
             continue
 
@@ -424,6 +462,10 @@ def create_or_update_form(req: EntityFormRequest, db: Session = Depends(get_db))
             "groupTitle": group_title,
             "visibility_condition": vis_cond,
             "visibilityCondition": vis_cond,
+            "input_prefix": _clean_affix(item.inputPrefix or item.input_prefix),
+            "inputPrefix": _clean_affix(item.inputPrefix or item.input_prefix),
+            "input_suffix": _clean_affix(item.inputSuffix or item.input_suffix),
+            "inputSuffix": _clean_affix(item.inputSuffix or item.input_suffix),
         })
 
     form = db.query(EntityForm).filter(EntityForm.entity_type == et).first()

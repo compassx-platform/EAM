@@ -228,6 +228,12 @@ def forms_save(
                     "visibility_condition": vis_cond,
                     "visibilityCondition": vis_cond,
                     "placeholder": (item.get("placeholder") or "").strip() or None,
+                    "show_serial_number": bool(item.get("showSerialNumber") or item.get("show_serial_number")) if ft == "table" else None,
+                    "showSerialNumber": bool(item.get("showSerialNumber") or item.get("show_serial_number")) if ft == "table" else None,
+                    "input_prefix": (item.get("inputPrefix") or item.get("input_prefix") or "").strip() or None,
+                    "inputPrefix": (item.get("inputPrefix") or item.get("input_prefix") or "").strip() or None,
+                    "input_suffix": (item.get("inputSuffix") or item.get("input_suffix") or "").strip() or None,
+                    "inputSuffix": (item.get("inputSuffix") or item.get("input_suffix") or "").strip() or None,
                 })
                 continue
 
@@ -250,6 +256,10 @@ def forms_save(
                 "groupTitle": group_title,
                 "visibility_condition": vis_cond,
                 "visibilityCondition": vis_cond,
+                "input_prefix": (item.get("inputPrefix") or item.get("input_prefix") or "").strip() or None,
+                "inputPrefix": (item.get("inputPrefix") or item.get("input_prefix") or "").strip() or None,
+                "input_suffix": (item.get("inputSuffix") or item.get("input_suffix") or "").strip() or None,
+                "inputSuffix": (item.get("inputSuffix") or item.get("input_suffix") or "").strip() or None,
             })
 
         form = db.query(EntityForm).filter(EntityForm.entity_type == et).first()

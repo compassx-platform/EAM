@@ -21,9 +21,15 @@ import type {
   ConditionDefinition,
 } from '../../types';
 import {
+  applyRegistryLabels,
+  FORM_GRID_MARGIN,
+  FORM_ROW_HEIGHT,
+  minRowsForItem,
   nextItemId,
   nextY,
   normalizeFormLayout,
+  registryFieldLabel,
+  resolveFormGrid,
 } from './formUtils';
 import { FormToolbar } from './FormToolbar';
 import { FormPalette } from './FormPalette';
@@ -41,6 +47,42 @@ interface FormBuilderProps {
   onChanged: () => void;
 }
 
+const GRID_MARGIN: [number, number] = FORM_GRID_MARGIN;
+
+function FormGridLines({
+  width,
+  cols,
+  rowHeight,
+  rows,
+}: {
+  width: number;
+  cols: number;
+  rowHeight: number;
+  rows: number;
+}) {
+  if (width <= 0 || cols <= 0 || rows <= 0) return null;
+  const [marginX, marginY] = GRID_MARGIN;
+  const colWidth = (width - marginX * (cols - 1)) / cols;
+  const cells = [];
+  for (let row = 0; row < rows; row += 1) {
+    for (let col = 0; col < cols; col += 1) {
+      cells.push(
+        <div
+          key={`${col}-${row}`}
+          className="absolute rounded-sm border border-dashed border-blue-300/80"
+          style={{
+            left: col * (colWidth + marginX),
+            top: row * (rowHeight + marginY),
+            width: colWidth,
+            height: rowHeight,
+          }}
+        />
+      );
+    }
+  }
+  return <div className="pointer-events-none absolute inset-0 z-0">{cells}</div>;
+}
+
 /** Maps a registry field type to its default form widget + grid size. */
 function widgetForField(fieldType: EntityFieldType): { fieldType: GenericFieldType; w: number; h: number } {
   switch (fieldType) {
@@ -53,7 +95,7 @@ function widgetForField(fieldType: EntityFieldType): { fieldType: GenericFieldTy
     case 'boolean':
       return { fieldType: 'boolean', w: 6, h: 1 };
     case 'long_text':
-      return { fieldType: 'long_text', w: 12, h: 3 };
+      return { fieldType: 'long_text', w: 12, h: 2 };
     case 'date':
     case 'datetime':
     case 'time':
@@ -65,7 +107,7 @@ function widgetForField(fieldType: EntityFieldType): { fieldType: GenericFieldTy
     case 'table':
       return { fieldType: 'table', w: 12, h: 3 };
     case 'checklist':
-      return { fieldType: 'checklist', w: 12, h: 4 };
+      return { fieldType: 'checklist', w: 12, h: 3 };
     case 'file':
       return { fieldType: 'file', w: 12, h: 2 };
     case 'asset':
@@ -74,6 +116,8 @@ function widgetForField(fieldType: EntityFieldType): { fieldType: GenericFieldTy
       return { fieldType: 'asset_table', w: 12, h: 3 };
     case 'safety_plan':
       return { fieldType: 'safety_plan', w: 12, h: 3 };
+    case 'entity_reference':
+      return { fieldType: 'entity_reference', w: 6, h: 1 };
     default:
       return { fieldType: 'text', w: 6, h: 1 };
   }
@@ -88,7 +132,15 @@ export function FormBuilder({ entityType, onBack, onChanged }: FormBuilderProps)
   const [fields, setFields] = useState<EntityField[]>([]);
   const [workflowStates, setWorkflowStates] = useState<string[]>([]);
   const [cols, setCols] = useState(12);
-  const [rowHeight, setRowHeight] = useState(40);
+  const [rowHeight, setRowHeight] = useState(FORM_ROW_HEIGHT);
+  const [showGrid, setShowGrid] = useState(() => {
+    try {
+      return localStorage.getItem('eam-form-builder-grid') !== 'off';
+    } catch {
+      return true;
+    }
+  });
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [versionLabel, setVersionLabel] = useState('v1');
   const [selected, setSelected] = useState<string | null>(null);
   const [formValues, setFormValues] = useState<Record<string, any>>({});
@@ -146,13 +198,14 @@ export function FormBuilder({ entityType, onBack, onChanged }: FormBuilderProps)
 
   const handleLoadFormSnapshot = (snap: FormVersion) => {
     const normalized = normalizeFormLayout(snap.layout || [], snap.cols || cols);
-    setItems(normalized);
+    const tuned = resolveFormGrid(snap.row_height, normalized);
+    setItems(tuned.items);
     if (snap.tabs && snap.tabs.length > 0) {
       setTabs(snap.tabs);
       setActiveTabId(snap.tabs[0].id);
     }
     setCols(snap.cols || cols);
-    setRowHeight(snap.row_height || rowHeight);
+    setRowHeight(tuned.rowHeight);
     setVersionLabel(snap.version_label);
     setDirty(false);
     setFormHistoryOpen(false);
@@ -200,7 +253,9 @@ export function FormBuilder({ entityType, onBack, onChanged }: FormBuilderProps)
         if (cancelled) return;
 
         const normalized = normalizeFormLayout(formData.layout || [], formData.cols || 12);
-        setItems(normalized);
+        const tuned = resolveFormGrid(formData.row_height, normalized);
+        const fieldList = formData.fields || allFields || [];
+        setItems(applyRegistryLabels(tuned.items, fieldList));
         const loadedTabs: FormTab[] =
           formData.tabs && formData.tabs.length > 0
             ? formData.tabs
@@ -209,10 +264,10 @@ export function FormBuilder({ entityType, onBack, onChanged }: FormBuilderProps)
         const defaultTab = loadedTabs.find((t) => t.is_default) || loadedTabs[0];
         setActiveTabId(defaultTab ? defaultTab.id : 'general');
 
-        setFields(formData.fields || allFields || []);
+        setFields(fieldList);
         setWorkflowStates(formData.workflow_states || []);
         setCols(formData.cols || 12);
-        setRowHeight(formData.row_height || 40);
+        setRowHeight(tuned.rowHeight);
         setVersionLabel(formData.version_label || (formData.version_number ? `v${formData.version_number}` : 'v1'));
         setConditions(condList);
         setConditionTypes(condTypes);
@@ -265,26 +320,105 @@ export function FormBuilder({ entityType, onBack, onChanged }: FormBuilderProps)
   }, [loaded]);
 
   // Layout mutation handlers
+  useEffect(() => {
+    if (!loaded) return;
+    setItems((prev) => {
+      const groups = new Map<string, EntityFormItem[]>();
+      prev.forEach((it) => {
+        const tab = it.tabId || (it as { tab_id?: string }).tab_id || 'general';
+        const list = groups.get(tab) || [];
+        list.push(it);
+        groups.set(tab, list);
+      });
+      const fitted = new Map<string, EntityFormItem>();
+      let changed = false;
+      groups.forEach((group) => {
+        const raised = group.map((it) => {
+          const minH = minRowsForItem(it);
+          if ((it.h || 1) < minH) {
+            changed = true;
+            return { ...it, h: minH };
+          }
+          return it;
+        });
+        const compacted = verticalCompactor.compact(
+          raised.map((it) => ({ i: it.i, x: it.x, y: it.y, w: it.w, h: it.h })),
+          cols
+        );
+        raised.forEach((it) => {
+          const place = compacted.find((entry) => entry.i === it.i);
+          const original = group.find((entry) => entry.i === it.i);
+          if (place && original && (place.y !== original.y || place.h !== original.h)) {
+            changed = true;
+            fitted.set(it.i, { ...it, y: place.y, h: place.h });
+          } else {
+            fitted.set(it.i, it);
+          }
+        });
+      });
+      if (!changed) return prev;
+      return prev.map((it) => fitted.get(it.i) || it);
+    });
+  }, [loaded, cols]);
+
   const handleLayoutChange = (newLayout: Layout) => {
     const layoutMap = new Map<string, LayoutItem>();
     newLayout.forEach((li) => layoutMap.set(li.i, li));
 
-    setItems((prev) =>
-      prev.map((it) => {
+    setItems((prev) => {
+      let anyGrew = false;
+      let anyUser = false;
+      let mutated = false;
+      const next = prev.map((it) => {
         const updated = layoutMap.get(it.i);
-        if (updated) {
-          return {
-            ...it,
-            x: updated.x,
-            y: updated.y,
-            w: updated.w,
-            h: updated.h,
-          };
+        if (!updated) return it;
+        const minH = minRowsForItem(it);
+        const grewToMin = it.h < minH && updated.h === minH;
+        if (grewToMin) anyGrew = true;
+        const userSized =
+          updated.x !== it.x ||
+          updated.w !== it.w ||
+          (updated.h !== it.h && !grewToMin);
+        if (userSized) anyUser = true;
+        if (
+          updated.x === it.x &&
+          updated.y === it.y &&
+          updated.w === it.w &&
+          updated.h === it.h
+        ) {
+          return it;
         }
-        return it;
-      })
-    );
-    setDirty(true);
+        mutated = true;
+        return { ...it, x: updated.x, y: updated.y, w: updated.w, h: updated.h };
+      });
+      if (mutated && (anyUser || !anyGrew)) {
+        queueMicrotask(() => setDirty(true));
+      }
+      return mutated ? next : prev;
+    });
+  };
+
+  const setGridVisible = (show: boolean) => {
+    setShowGrid(show);
+    try {
+      localStorage.setItem('eam-form-builder-grid', show ? 'on' : 'off');
+    } catch {
+      /* the canvas still toggles for this visit */
+    }
+  };
+
+  const openBuilderSettings = () => {
+    if (settingsOpen && !selected) {
+      setSettingsOpen(false);
+      return;
+    }
+    setSelected(null);
+    setSettingsOpen(true);
+  };
+
+  const selectItem = (id: string | null) => {
+    setSelected(id);
+    if (id) setSettingsOpen(false);
   };
 
   const patchItem = (id: string, patch: Partial<EntityFormItem>) => {
@@ -422,7 +556,7 @@ export function FormBuilder({ entityType, onBack, onChanged }: FormBuilderProps)
       tab_id: currentTabId,
     };
     setItems((prev) => [...prev, item]);
-    setSelected(id);
+    selectItem(id);
     setDirty(true);
   };
 
@@ -450,7 +584,7 @@ export function FormBuilder({ entityType, onBack, onChanged }: FormBuilderProps)
       tab_id: currentTabId,
     };
     setItems((prev) => [...prev, item]);
-    setSelected(id);
+    selectItem(id);
     setDirty(true);
     return id;
   };
@@ -468,7 +602,12 @@ export function FormBuilder({ entityType, onBack, onChanged }: FormBuilderProps)
       (it) => (it.tabId ?? (it as any).tab_id ?? fallbackTab) === currentTabId
     );
     const y = nextY(currentTabItems, cols);
-    const { fieldType, w, h } = widgetForField(field.field_type);
+    const sized = widgetForField(field.field_type);
+    let { fieldType, w, h } = sized;
+    if (field.field_type === 'entity_reference' && (field.reference_entity_type === 'asset' || field.reference_multiple)) {
+      w = 12;
+      h = 2;
+    }
 
     const item: EntityFormItem = {
       i: id,
@@ -499,9 +638,10 @@ export function FormBuilder({ entityType, onBack, onChanged }: FormBuilderProps)
       allowAddRows: fieldType === 'table' ? true : undefined,
       allowDeleteRows: fieldType === 'table' ? true : undefined,
       emptyStateText: fieldType === 'table' ? null : undefined,
+      referenceEntityType: field.reference_entity_type || null,
     };
     setItems((prev) => [...prev, item]);
-    setSelected(id);
+    selectItem(id);
     setDirty(true);
     if (field.option_list_key) {
       ensureResolved([field.option_list_key]);
@@ -597,6 +737,23 @@ export function FormBuilder({ entityType, onBack, onChanged }: FormBuilderProps)
 
   const selectedItem = selected ? items.find((it) => it.i === selected) || null : null;
 
+  const canvasLayout = useMemo(
+    () =>
+      activeTabItems.map((it) => {
+        const minH = minRowsForItem(it);
+        return { ...it, minH, h: Math.max(it.h || 1, minH) };
+      }),
+    [activeTabItems]
+  );
+
+  const gridRows = useMemo(() => {
+    const used = canvasLayout.reduce((max, it) => Math.max(max, (it.y || 0) + it.h), 0);
+    return Math.max(used + 3, 8);
+  }, [canvasLayout]);
+
+  const gridMinHeight =
+    gridRows * rowHeight + Math.max(0, gridRows - 1) * GRID_MARGIN[1];
+
   return (
     <div className="flex h-full w-full flex-row min-h-0 overflow-hidden bg-white">
       {/* Left Field Palette taking full height */}
@@ -618,15 +775,13 @@ export function FormBuilder({ entityType, onBack, onChanged }: FormBuilderProps)
           conditions={conditions}
           dirty={dirty}
           saving={saving}
-          deleting={deleting}
           notice={notice}
           onBack={onBack}
           onSave={handleSave}
-          onDelete={handleDelete}
-          onOpenJson={() => setJsonOpen(true)}
           onOpenPreview={() => setPreviewOpen(true)}
-          onOpenHistory={handleOpenHistory}
           onOpenConditionsList={() => setCentralConditionsListOpen(true)}
+          settingsOpen={settingsOpen && !selected}
+          onOpenSettings={openBuilderSettings}
         />
 
         <div className="flex min-h-0 flex-1 overflow-hidden relative">
@@ -851,16 +1006,28 @@ export function FormBuilder({ entityType, onBack, onChanged }: FormBuilderProps)
                   </div>
                 </div>
               ) : (
-                <div ref={canvasRef} className="form-canvas w-full flex-1 min-h-0">
+                <div
+                  ref={canvasRef}
+                  className="form-canvas relative w-full flex-1 min-h-0"
+                  style={showGrid ? { minHeight: gridMinHeight } : undefined}
+                >
+                  {mounted && showGrid && (
+                    <FormGridLines
+                      width={canvasWidth > 0 ? canvasWidth : 800}
+                      cols={cols}
+                      rowHeight={rowHeight}
+                      rows={gridRows}
+                    />
+                  )}
                   {mounted && (
                     <GridLayout
                       width={canvasWidth > 0 ? canvasWidth : 800}
-                      layout={activeTabItems}
+                      layout={canvasLayout}
                       compactor={verticalCompactor}
                       gridConfig={{
                         cols,
                         rowHeight,
-                        margin: [16, 16],
+                        margin: GRID_MARGIN,
                         containerPadding: [0, 0],
                       }}
                       dragConfig={{
@@ -872,7 +1039,7 @@ export function FormBuilder({ entityType, onBack, onChanged }: FormBuilderProps)
                         handles: ['e', 's', 'se'],
                       }}
                       onLayoutChange={handleLayoutChange}
-                      className="transition-all"
+                      className="relative z-10 transition-all"
                     >
                       {activeTabItems.map((it) => {
                         const isSelected = selected === it.i;
@@ -886,6 +1053,9 @@ export function FormBuilder({ entityType, onBack, onChanged }: FormBuilderProps)
                           <FormCanvasItem
                             key={it.i}
                             item={it}
+                            displayLabel={it.fieldName ? registryFieldLabel(it, fields) : undefined}
+                            referenceTarget={fields.find((field) => field.field_name === it.fieldName)?.reference_entity_type || undefined}
+                            referenceMultiple={Boolean(fields.find((field) => field.field_name === it.fieldName)?.reference_multiple)}
                             isSelected={isSelected}
                             value={itVal}
                             onChange={(val) =>
@@ -898,7 +1068,7 @@ export function FormBuilder({ entityType, onBack, onChanged }: FormBuilderProps)
                             resolvedList={resolved}
                             conditions={conditions}
                             groupTitle={groupTitle}
-                            onSelect={(id) => setSelected(id)}
+                            onSelect={selectItem}
                             onRemove={removeItem}
                           />
                         );
@@ -910,22 +1080,36 @@ export function FormBuilder({ entityType, onBack, onChanged }: FormBuilderProps)
             </div>
           </main>
 
-        {/* Right Inspector */}
-        <FormInspector
-          selectedItem={selectedItem}
-          allItems={items}
-          tabs={tabs}
-          cols={cols}
-          publishedLists={publishedLists}
-          resolvedLists={resolvedLists}
-          conditions={conditions}
-          entityType={entityType}
-          onPatchItem={patchItem}
-          onRemoveItem={removeItem}
-          onEnsureResolved={ensureResolved}
-          onOpenConditionModal={handleOpenConditionModal}
-          onCreateGroup={addGroup}
-        />
+        {(selectedItem || settingsOpen) && (
+          <div className="absolute inset-y-0 right-0 z-30 flex h-full shadow-xl">
+            <FormInspector
+              selectedItem={selectedItem}
+              allItems={items}
+              tabs={tabs}
+              cols={cols}
+              publishedLists={publishedLists}
+              resolvedLists={resolvedLists}
+              conditions={conditions}
+              entityType={entityType}
+              fields={fields}
+              onPatchItem={patchItem}
+              onRemoveItem={removeItem}
+              onEnsureResolved={ensureResolved}
+              onOpenConditionModal={handleOpenConditionModal}
+              onCreateGroup={addGroup}
+              showGrid={showGrid}
+              onShowGridChange={setGridVisible}
+              onOpenJson={() => setJsonOpen(true)}
+              onOpenHistory={handleOpenHistory}
+              onDeleteForm={handleDelete}
+              deletingForm={deleting}
+              onClose={() => {
+                setSelected(null);
+                setSettingsOpen(false);
+              }}
+            />
+          </div>
+        )}
       </div>
     </div>
 
@@ -940,6 +1124,7 @@ export function FormBuilder({ entityType, onBack, onChanged }: FormBuilderProps)
           workflowStates={workflowStates}
           resolvedLists={resolvedLists}
           conditions={conditions}
+          fields={fields}
           onClose={() => setPreviewOpen(false)}
         />
       )}

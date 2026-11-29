@@ -153,6 +153,24 @@ def test_create_entity_options_config_not_enforced_at_field_level(test_db):
     assert entity["name"] == "empty_opt"
 
 
+def test_create_entity_reference_accepts_a_catalog(test_db):
+    from backend.models.field_registry import EntityField
+    req = CreateEntityTypeRequest(
+        name="catalog_ref",
+        display_name="Catalog Ref",
+        fields=[EntityFieldIn(
+            field_name="assets_used",
+            field_type="entity_reference",
+            reference_entity_type="asset",
+            reference_multiple=True,
+        )],
+    )
+    create_entity_type(req, test_db)
+    field = test_db.query(EntityField).filter_by(entity_type="catalog_ref", field_name="assets_used").one()
+    assert field.reference_entity_type == "asset"
+    assert field.reference_multiple is True
+
+
 def test_create_entity_entity_reference_requires_existing_target(test_db):
     req = CreateEntityTypeRequest(
         name="ref_check",
@@ -484,6 +502,57 @@ def test_boolean_entity_field_lifecycle(client, test_db):
     cf2 = res_get2.json()["entity"]["custom_fields"]
     assert cf2["is_hazardous"] is False
     assert cf2["hot_work_approved"] is False
+
+
+def test_validation_condition_rejects_an_end_date_before_the_start(test_db):
+    from backend.services.field_validator import FieldValidationError, validate_custom_fields
+
+    create_entity_type(CreateEntityTypeRequest(
+        name="shift",
+        display_name="Shift",
+        fields=[
+            EntityFieldIn(field_name="title", field_type="text", required=True, label="Title"),
+            EntityFieldIn(field_name="start_date", field_type="date", label="Start date"),
+            EntityFieldIn(field_name="end_date", field_type="date", label="End date"),
+        ],
+    ), test_db)
+    test_db.add(ConditionDefinition(
+        id="cond_shift_dates",
+        entity_type="shift",
+        label="End date is after the start date",
+        type="structured",
+        definition={"logic": "AND", "rules": [
+            {"type": "date", "field": "end_date", "operator": "gt", "value": {"field": "start_date"}},
+        ]},
+        current_version=1,
+        failure_policy="block",
+    ))
+    test_db.commit()
+
+    saved = update_entity_type("shift", UpdateEntityTypeRequest(validation_conditions=["cond_shift_dates"]), test_db)
+    assert saved["validation_conditions"] == ["cond_shift_dates"]
+
+    with pytest.raises(FieldValidationError) as err:
+        validate_custom_fields(test_db, "shift", {
+            "title": "Night",
+            "start_date": "2026-02-03",
+            "end_date": "2026-02-01",
+        }, is_create=True)
+    assert err.value.message == "End date is after the start date"
+    assert err.value.field_name == "end_date"
+
+    kept = validate_custom_fields(test_db, "shift", {
+        "title": "Night",
+        "start_date": "2026-02-01",
+        "end_date": "2026-02-03",
+    }, is_create=True)
+    assert kept["end_date"] == "2026-02-03"
+
+    waiting = validate_custom_fields(test_db, "shift", {"title": "Night", "start_date": "2026-02-01"}, is_create=True)
+    assert waiting["start_date"] == "2026-02-01"
+
+    with pytest.raises(HTTPException):
+        update_entity_type("shift", UpdateEntityTypeRequest(validation_conditions=["missing_condition"]), test_db)
 
 
 def test_list_columns_save_a_field_and_reject_unknown_keys(test_db):

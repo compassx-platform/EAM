@@ -79,6 +79,92 @@ export function formatFileSize(bytes: number): string {
 /**
  * Generate a unique ID for new layout items.
  */
+/** The label shown for a placed field. The entity field label wins over the copy stored on the form. */
+export function registryFieldLabel(
+  item: { label?: string | null; fieldName?: string | null; field_name?: string | null },
+  fields?: Array<{ field_name: string; label?: string | null }>,
+): string {
+  const name = item.fieldName || item.field_name || '';
+  const registered = name ? fields?.find((field) => field.field_name === name) : undefined;
+  const fromRegistry = (registered?.label || '').trim();
+  if (fromRegistry) return fromRegistry;
+  return (item.label || '').trim() || name || 'Field';
+}
+
+/** Copy current entity labels onto placed fields so a later form save keeps them. */
+export function applyRegistryLabels<T extends {
+  label?: string | null;
+  fieldName?: string | null;
+  isHeader?: boolean | null;
+  isGroup?: boolean | null;
+  is_header?: boolean | null;
+  is_group?: boolean | null;
+}>(items: T[], fields: Array<{ field_name: string; label?: string | null }>): T[] {
+  const byName = new Map(fields.map((field) => [field.field_name, (field.label || '').trim()]));
+  return items.map((item) => {
+    if (item.isHeader || item.isGroup || item.is_header || item.is_group || !item.fieldName) return item;
+    const label = byName.get(item.fieldName);
+    if (!label || label === item.label) return item;
+    return { ...item, label };
+  });
+}
+
+/** One row is a label plus its control. The vertical margin is the gap before the next field. */
+export const FORM_ROW_HEIGHT = 68;
+export const FORM_GRID_MARGIN: [number, number] = [16, 8];
+const LEGACY_ROW_HEIGHT = 40;
+const LEGACY_ROW_MARGIN = 16;
+
+/** Rows a canvas item needs so its label and control stay inside the resize box. */
+export function minRowsForItem(item: {
+  isHeader?: boolean | null;
+  is_header?: boolean | null;
+  isGroup?: boolean | null;
+  is_group?: boolean | null;
+  fieldType?: string | null;
+}): number {
+  if (item.isHeader || item.is_header || item.isGroup || item.is_group) return 1;
+  switch (item.fieldType) {
+    case 'long_text':
+    case 'selection':
+    case 'checkbox_group':
+    case 'file':
+    case 'asset':
+      return 2;
+    case 'table':
+    case 'asset_table':
+    case 'safety_plan':
+    case 'checklist':
+      return 3;
+    default:
+      return 1;
+  }
+}
+
+/**
+ * Older forms used 40px rows, so a normal field needed two rows and looked sparse.
+ * Map those heights onto the tighter row without flattening a field that was made taller.
+ */
+export function resolveFormGrid(
+  storedRowHeight: number | null | undefined,
+  items: EntityFormItem[]
+): { rowHeight: number; items: EntityFormItem[] } {
+  const stored = storedRowHeight || LEGACY_ROW_HEIGHT;
+  if (stored !== LEGACY_ROW_HEIGHT) {
+    return { rowHeight: stored, items };
+  }
+  const pitch = FORM_ROW_HEIGHT + FORM_GRID_MARGIN[1];
+  return {
+    rowHeight: FORM_ROW_HEIGHT,
+    items: items.map((it) => {
+      const oldH = it.h || 1;
+      const oldPx = oldH * LEGACY_ROW_HEIGHT + Math.max(0, oldH - 1) * LEGACY_ROW_MARGIN;
+      const fitted = Math.max(minRowsForItem(it), Math.round(oldPx / pitch));
+      return fitted === oldH ? it : { ...it, h: fitted };
+    }),
+  };
+}
+
 export function nextItemId(prefix: 'field' | 'header' | 'group' = 'field'): string {
   const ts = Date.now().toString(36);
   const rand = Math.random().toString(36).substring(2, 6);
@@ -137,6 +223,12 @@ export function normalizeFormLayout(rawItems: any[], cols: number = 12): EntityF
       visibilityCondition: it.visibilityCondition ?? it.visibility_condition ?? null,
       visibility_condition: undefined,
       placeholder: it.placeholder ?? null,
+      inputPrefix: (it.inputPrefix ?? it.input_prefix ?? '').trim() || null,
+      input_prefix: undefined,
+      inputSuffix: (it.inputSuffix ?? it.input_suffix ?? '').trim() || null,
+      input_suffix: undefined,
+      referenceEntityType: it.referenceEntityType ?? it.reference_entity_type ?? null,
+      reference_entity_type: undefined,
       accept: it.accept ?? null,
       maxFileSizeMb: it.maxFileSizeMb ?? it.max_file_size_mb ?? 10,
       max_file_size_mb: undefined,
@@ -154,6 +246,15 @@ export function normalizeFormLayout(rawItems: any[], cols: number = 12): EntityF
       allow_delete_rows: undefined,
       emptyStateText: it.emptyStateText ?? it.empty_state_text ?? null,
       empty_state_text: undefined,
+      showSerialNumber: Boolean(it.showSerialNumber ?? it.show_serial_number) || null,
+      show_serial_number: undefined,
     };
   });
+}
+
+/** Single-value inputs that can show a prefix or suffix beside the box. */
+export function supportsInputAffix(fieldType: string | null | undefined): boolean {
+  return ['text', 'number', 'email', 'phone', 'url', 'date', 'datetime', 'time', 'long_text', 'dropdown', 'select'].includes(
+    fieldType || 'text',
+  );
 }

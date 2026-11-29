@@ -202,6 +202,14 @@ function validateNode(node: DraftNode): string | null {
     case 'attribute':
       if (!params['field']) return 'Field is required';
       if (
+        params['value'] &&
+        typeof params['value'] === 'object' &&
+        !Array.isArray(params['value']) &&
+        !String((params['value'] as { field?: string }).field || '').trim()
+      ) {
+        return 'Choose the other field';
+      }
+      if (
         params['operator'] &&
         !['is_empty', 'is_not_empty'].includes(String(params['operator'])) &&
         (params['value'] === undefined || params['value'] === '')
@@ -217,6 +225,14 @@ function validateNode(node: DraftNode): string | null {
       break;
     case 'date':
       if (!params['field']) return 'Field is required';
+      if (
+        params['value'] &&
+        typeof params['value'] === 'object' &&
+        !Array.isArray(params['value']) &&
+        !String((params['value'] as { field?: string }).field || '').trim()
+      ) {
+        return 'Choose the other field';
+      }
       break;
     case 'related':
       if (!params['relationship_field']) return 'Related field is required';
@@ -960,6 +976,107 @@ function RuleGroupEditor({
   );
 }
 
+function dateCompareMode(value: unknown): 'now' | 'date' | 'field' {
+  if (value && typeof value === 'object' && !Array.isArray(value) && 'field' in value) return 'field';
+  if (value === 'now' || value === undefined || value === '') return 'now';
+  return 'date';
+}
+
+function DateCompare({
+  params,
+  path,
+  fields,
+  inputCls,
+  onPatchAtom,
+}: {
+  params: Record<string, unknown>;
+  path: number[];
+  fields: EntityField[];
+  inputCls: string;
+  onPatchAtom: (path: number[], patch: Record<string, unknown>) => void;
+}) {
+  const mode = dateCompareMode(params['value']);
+  const otherField = mode === 'field' ? String((params['value'] as { field?: string }).field || '') : '';
+  const dateFields = fields.filter(
+    (field) => DATE_TYPES.includes(field.field_type) && field.field_name !== params['field'],
+  );
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="grid grid-cols-[1fr_auto] gap-1.5">
+        <select
+          value={String(params['field'] ?? '')}
+          onChange={(e) => onPatchAtom(path, { ...params, field: e.target.value })}
+          className={`${inputCls} text-xs`}
+        >
+          <option value="">— date field —</option>
+          {fields
+            .filter((field) => DATE_TYPES.includes(field.field_type))
+            .map((field) => (
+              <option key={field.field_name} value={field.field_name}>
+                {field.label || field.field_name}
+              </option>
+            ))}
+        </select>
+        <select
+          value={String(params['operator'] ?? 'ge')}
+          onChange={(e) => onPatchAtom(path, { ...params, operator: e.target.value })}
+          className={`${inputCls} max-w-[130px] text-xs`}
+        >
+          <option value="lt">before</option>
+          <option value="le">on or before</option>
+          <option value="gt">after</option>
+          <option value="ge">on or after</option>
+          <option value="eq">equal to</option>
+        </select>
+      </div>
+      <div className="grid grid-cols-[8.5rem_1fr] gap-1.5">
+        <select
+          value={mode}
+          onChange={(e) => {
+            const next = e.target.value;
+            onPatchAtom(path, {
+              ...params,
+              value: next === 'field'
+                ? { field: dateFields[0]?.field_name || '' }
+                : next === 'now'
+                  ? 'now'
+                  : '',
+            });
+          }}
+          className={`${inputCls} text-xs`}
+        >
+          <option value="now">Now</option>
+          <option value="date">A fixed date</option>
+          <option value="field">Another field</option>
+        </select>
+        {mode === 'field' ? (
+          <select
+            value={otherField}
+            onChange={(e) => onPatchAtom(path, { ...params, value: { field: e.target.value } })}
+            className={`${inputCls} text-xs`}
+          >
+            <option value="">— date field —</option>
+            {dateFields.map((field) => (
+              <option key={field.field_name} value={field.field_name}>
+                {field.label || field.field_name}
+              </option>
+            ))}
+          </select>
+        ) : mode === 'date' ? (
+          <input
+            type="date"
+            value={String(params['value'] ?? '')}
+            onChange={(e) => onPatchAtom(path, { ...params, value: e.target.value })}
+            className={`${inputCls} text-xs`}
+          />
+        ) : (
+          <span className="self-center text-[11px] text-gray-500">Compared with the current time</span>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function AtomEditor({
   node,
   path,
@@ -1057,18 +1174,52 @@ function AtomEditor({
     }
 
     if (NUMBER_TYPES.includes(fieldType || '')) {
+      const otherField = p['value'] && typeof p['value'] === 'object' && !Array.isArray(p['value'])
+        ? String((p['value'] as { field?: string }).field || '')
+        : '';
+      const numberFields = scopedFields.filter(
+        (field) => NUMBER_TYPES.includes(field.field_type) && field.field_name !== p['field'],
+      );
       return (
-        <input
-          type="number"
-          step="any"
-          value={p['value'] !== undefined && p['value'] !== null ? String(p['value']) : ''}
-          onChange={(e) => {
-            const v = e.target.value;
-            onPatchAtom(path, { ...p, value: v === '' ? '' : isNaN(Number(v)) ? v : Number(v) });
-          }}
-          placeholder="0"
-          className={`${inputCls} text-xs font-mono`}
-        />
+        <div className="flex min-w-0 items-center gap-1.5">
+          <select
+            value={otherField ? 'field' : 'value'}
+            onChange={(e) => onPatchAtom(path, {
+              ...p,
+              value: e.target.value === 'field' ? { field: numberFields[0]?.field_name || '' } : '',
+            })}
+            className={`${inputCls} max-w-[8.5rem] text-xs`}
+          >
+            <option value="value">A number</option>
+            <option value="field">Another field</option>
+          </select>
+          {otherField ? (
+            <select
+              value={otherField}
+              onChange={(e) => onPatchAtom(path, { ...p, value: { field: e.target.value } })}
+              className={`${inputCls} text-xs`}
+            >
+              <option value="">— number field —</option>
+              {numberFields.map((field) => (
+                <option key={field.field_name} value={field.field_name}>
+                  {field.label || field.field_name}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              type="number"
+              step="any"
+              value={p['value'] !== undefined && p['value'] !== null ? String(p['value']) : ''}
+              onChange={(e) => {
+                const v = e.target.value;
+                onPatchAtom(path, { ...p, value: v === '' ? '' : isNaN(Number(v)) ? v : Number(v) });
+              }}
+              placeholder="0"
+              className={`${inputCls} text-xs font-mono`}
+            />
+          )}
+        </div>
       );
     }
 
@@ -1299,39 +1450,13 @@ function AtomEditor({
         )}
 
         {node.type === 'date' && (
-          <div className="grid grid-cols-[1fr_auto_1fr] gap-1.5">
-            <select
-              value={String(p['field'] ?? '')}
-              onChange={(e) => onPatchAtom(path, { ...p, field: e.target.value })}
-              className={`${inputCls} text-xs`}
-            >
-              <option value="">— date field —</option>
-              {scopedFields
-                .filter((f) => DATE_TYPES.includes(f.field_type))
-                .map((f) => (
-                  <option key={f.field_name} value={f.field_name}>
-                    {f.field_name}
-                  </option>
-                ))}
-            </select>
-            <select
-              value={String(p['operator'] ?? 'ge')}
-              onChange={(e) => onPatchAtom(path, { ...p, operator: e.target.value })}
-              className={`${inputCls} max-w-[130px] text-xs`}
-            >
-              <option value="lt">before</option>
-              <option value="le">on or before</option>
-              <option value="gt">after</option>
-              <option value="ge">on or after</option>
-              <option value="eq">equal to</option>
-            </select>
-            <input
-              value={String(p['value'] ?? 'now')}
-              onChange={(e) => onPatchAtom(path, { ...p, value: e.target.value })}
-              placeholder="YYYY-MM-DD or 'now'"
-              className={`${inputCls} text-xs`}
-            />
-          </div>
+          <DateCompare
+            params={p}
+            path={path}
+            fields={scopedFields}
+            inputCls={inputCls}
+            onPatchAtom={onPatchAtom}
+          />
         )}
 
         {node.type === 'related' && (

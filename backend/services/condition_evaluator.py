@@ -109,6 +109,56 @@ def _apply_string_op(op: str, field_value: Any, expected: Any, case_sensitive: b
     return False
 
 
+def _blank(value: Any) -> bool:
+    return value is None or (isinstance(value, str) and not value.strip()) or value == [] or value == {}
+
+
+def _compared_field(value: Any) -> Optional[str]:
+    """A rule value of {\"field\": \"start_date\"} compares against that field."""
+    if isinstance(value, dict):
+        name = str(value.get("field") or "").strip()
+        return name or None
+    return None
+
+
+_DATE_OPS = {
+    "lt": "lt", "<": "lt",
+    "le": "le", "<=": "le",
+    "gt": "gt", ">": "gt",
+    "ge": "ge", ">=": "ge",
+    "eq": "eq", "=": "eq", "==": "eq",
+    "ne": "ne", "!=": "ne", "<>": "ne",
+}
+
+
+def _parse_when(raw: Any) -> datetime:
+    text = str(raw).strip()
+    if len(text) == 5 and text[2] == ":":
+        text = f"1970-01-01T{text}:00"
+    elif len(text) == 8 and text.count(":") == 2:
+        text = f"1970-01-01T{text}"
+    parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _apply_date_op(op: str, left: datetime, right: datetime) -> bool:
+    if op == "lt":
+        return left < right
+    if op == "le":
+        return left <= right
+    if op == "gt":
+        return left > right
+    if op == "ge":
+        return left >= right
+    if op == "eq":
+        return left == right
+    if op == "ne":
+        return left != right
+    return False
+
+
 def _apply_numeric_op(op: str, left: float, right: float) -> bool:
     if op == "lt":
         return left < right
@@ -144,10 +194,16 @@ def evaluate_atom(atom: Dict[str, Any], db: Session, custom_fields: Dict[str, An
             return False, f"Unsupported operator '{op}'. Allowed: {sorted(_ATTR_OPS)}"
         val = custom_fields.get(field)
         if op in ("is_empty", "is_not_empty"):
-            empty = val is None or (isinstance(val, str) and not val.strip()) or val == [] or val == {}
+            empty = _blank(val)
             passed = empty if op == "is_empty" else not empty
             return passed, f"'{field}' is {'' if empty else 'not '}empty"
-        if val is None or (isinstance(val, str) and not val.strip()):
+        other_field = _compared_field(expected)
+        if other_field:
+            other_val = custom_fields.get(other_field)
+            if _blank(val) or _blank(other_val):
+                return True, f"Comparison skipped until '{field}' and '{other_field}' are both filled"
+            expected = other_val
+        if _blank(val):
             return False, f"'{field}' is empty or missing (required for '{op}')"
         left_num = _as_number(val)
         right_num = _as_number(expected)
@@ -214,29 +270,25 @@ def evaluate_atom(atom: Dict[str, Any], db: Session, custom_fields: Dict[str, An
 
     if atom_type == "date":
         field = atom.get("field")
-        op = atom.get("operator", "<")
+        op = _DATE_OPS.get(str(atom.get("operator", "ge")).strip().lower())
+        if not op:
+            return False, f"Unsupported date operator '{atom.get('operator')}'"
         compare_to = atom.get("value", "now")
         val = custom_fields.get(field)
-        if not val:
-            return False, f"Date field '{field}' is missing or null"
+        other_field = _compared_field(compare_to)
+        if other_field:
+            other_val = custom_fields.get(other_field)
+            if _blank(val) or _blank(other_val):
+                return True, f"Date comparison skipped until '{field}' and '{other_field}' are both filled"
+            target_raw = other_val
+        else:
+            if _blank(val):
+                return False, f"Date field '{field}' is missing or null"
+            target_raw = datetime.now(timezone.utc) if compare_to == "now" or compare_to in (None, "") else compare_to
         try:
-            date_val = datetime.fromisoformat(str(val).replace("Z", "+00:00"))
-            if date_val.tzinfo is None:
-                date_val = date_val.replace(tzinfo=timezone.utc)
-            if compare_to == "now":
-                target_date = datetime.now(timezone.utc)
-            else:
-                target_date = datetime.fromisoformat(str(compare_to).replace("Z", "+00:00"))
-                if target_date.tzinfo is None:
-                    target_date = target_date.replace(tzinfo=timezone.utc)
-            if op in ("<", "<="):
-                passed = date_val <= target_date if op == "<=" else date_val < target_date
-            elif op in (">", ">="):
-                passed = date_val >= target_date if op == ">=" else date_val > target_date
-            elif op in ("=", "=="):
-                passed = date_val == target_date
-            else:
-                return False, f"Unsupported date operator '{op}'"
+            date_val = _parse_when(val)
+            target_date = target_raw if isinstance(target_raw, datetime) else _parse_when(target_raw)
+            passed = _apply_date_op(op, date_val, target_date)
             return passed, f"Date '{field}' ({date_val.isoformat()}) {op} target ({target_date.isoformat()})"
         except Exception as ex:
             return False, f"Error evaluating date comparison: {str(ex)}"

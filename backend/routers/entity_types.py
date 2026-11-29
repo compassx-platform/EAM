@@ -36,6 +36,7 @@ class EntityFieldIn(BaseModel):
     select_options: Optional[List[str]] = []
     option_list_key: Optional[str] = None
     reference_entity_type: Optional[str] = None
+    reference_multiple: bool = False
     autonumber_sequence: Optional[str] = None
     autonumber_level: Optional[str] = None
 
@@ -48,6 +49,7 @@ class CreateEntityTypeRequest(BaseModel):
     statuses: Optional[List[dict]] = None
     children: Optional[List[dict]] = None
     list_columns: Optional[List[dict]] = None
+    validation_conditions: Optional[List[str]] = None
     """Optional field schemas defined at creation time. When omitted, baseline
     title and description fields (and matching form) are initialized."""
 
@@ -58,6 +60,7 @@ class UpdateEntityTypeRequest(BaseModel):
     statuses: Optional[List[dict]] = None
     children: Optional[List[dict]] = None
     list_columns: Optional[List[dict]] = None
+    validation_conditions: Optional[List[str]] = None
 
 
 BUILTIN_LIST_COLUMNS = (
@@ -105,6 +108,22 @@ def _fields_by_name(db: Session, entity_type: str) -> dict:
     return {row.field_name: row.field_type for row in rows}
 
 
+def _clean_validation_conditions(db: Session, entity_type: str, items: Optional[List[str]]) -> List[str]:
+    """Keep a check only when it is a condition written for this entity."""
+    cleaned = []
+    seen = set()
+    for item in items or []:
+        cid = str(item or "").strip()
+        if not cid or cid in seen:
+            continue
+        cond = db.query(ConditionDefinition).filter(ConditionDefinition.id == cid).first()
+        if not cond or cond.entity_type != entity_type:
+            raise HTTPException(status_code=400, detail=f"'{cid}' is not a condition on this entity.")
+        seen.add(cid)
+        cleaned.append(cid)
+    return cleaned
+
+
 def _clean_children(items: Optional[List[dict]]) -> List[dict]:
     cleaned = []
     for item in items or []:
@@ -138,12 +157,10 @@ def _validate_field_input(req: EntityFieldIn, db: Session) -> EntityFieldIn:
     if key in RESERVED_FIELD_NAMES:
         raise HTTPException(status_code=400, detail=f"Field name '{key}' is reserved by the platform and cannot be used.")
 
-    if req.field_type == "entity_reference" and (req.reference_entity_type or "").strip():
-        target = (req.reference_entity_type or "").strip().lower() or None
-        exists = db.query(EntityTypeDefinition).filter(EntityTypeDefinition.name == target).first()
-        if not exists:
-            raise HTTPException(status_code=400, detail=f"Reference entity type '{target}' does not exist")
-        req.reference_entity_type = target
+    from backend.routers.fields import normalize_reference
+    req.reference_entity_type, req.reference_multiple = normalize_reference(
+        db, req.field_type, req.reference_entity_type, req.reference_multiple
+    )
 
     req.option_list_key = (req.option_list_key or "").strip().lower() or None
     req.select_options = [str(o).strip() for o in (req.select_options or []) if str(o).strip()]
@@ -318,6 +335,7 @@ def create_entity_type(req: CreateEntityTypeRequest, db: Session = Depends(get_d
         icon=req.icon or "Layers",
         statuses=statuses,
         children=_clean_children(req.children),
+        validation_conditions=_clean_validation_conditions(db, key, req.validation_conditions),
         is_system=False,
     )
     db.add(new_et)
@@ -344,6 +362,7 @@ def create_entity_type(req: CreateEntityTypeRequest, db: Session = Depends(get_d
                 select_options=v.select_options,
                 option_list_key=v.option_list_key,
                 reference_entity_type=v.reference_entity_type,
+                reference_multiple=v.reference_multiple,
                 autonumber_sequence=v.autonumber_sequence,
                 autonumber_level=v.autonumber_level,
             ))
@@ -411,6 +430,11 @@ def update_entity_type(name: str, req: UpdateEntityTypeRequest, db: Session = De
         if req.list_columns is not None
         else (et.list_columns or [])
     )
+    new_checks = (
+        _clean_validation_conditions(db, key, req.validation_conditions)
+        if req.validation_conditions is not None
+        else (et.validation_conditions or [])
+    )
 
     has_changed = (
         et.display_name != new_display
@@ -419,6 +443,7 @@ def update_entity_type(name: str, req: UpdateEntityTypeRequest, db: Session = De
         or et.statuses != new_statuses
         or (et.children or []) != new_children
         or (et.list_columns or []) != new_columns
+        or (et.validation_conditions or []) != new_checks
     )
 
     if has_changed:
@@ -431,6 +456,7 @@ def update_entity_type(name: str, req: UpdateEntityTypeRequest, db: Session = De
         et.statuses = new_statuses
         et.children = new_children
         et.list_columns = new_columns
+        et.validation_conditions = new_checks
 
         from backend.models.entity_type import EntityTypeVersion
         from backend.models.base import generate_uuid, utc_now

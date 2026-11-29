@@ -1,4 +1,4 @@
-import { forwardRef, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { forwardRef, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import {
   ArrowRight,
   Check,
@@ -37,9 +37,13 @@ import { api } from '../../api/client';
 import { navigate } from '../../lib/router';
 import { RECORD_NOTICE_KEY, cloneFieldValues } from '../../lib/cloneRecord';
 import { AssetPicker } from './AssetPicker';
+import { CatalogPicker } from './CatalogPicker';
+import { AttachmentCard } from '../forms/AttachmentCard';
 import { SafetyPlanField } from './SafetyPlanField';
 import { pickerType } from '../../lib/fieldWidgets';
-import { isItemVisible, isItemReadOnly, isTabVisible, withWorkflowStatus } from '../../lib/conditions';
+import { FieldAffix, fieldAffixText } from '../forms/FieldAffix';
+import { registryFieldLabel } from '../forms/formUtils';
+import { isItemVisible, isItemReadOnly, isTabVisible, validationMessages, withWorkflowStatus } from '../../lib/conditions';
 import type {
   EntityField,
   EntityFormItem,
@@ -96,6 +100,10 @@ interface ResolvedField {
   allowDocModule?: boolean;
   docFolderFilter?: string | null;
   referenceEntityType?: string | null;
+  referenceMultiple?: boolean;
+  inputPrefix?: string;
+  inputSuffix?: string;
+  showSerialNumber?: boolean;
 }
 
 const STATUS_BADGE: Record<string, string> = {
@@ -120,13 +128,6 @@ const STATUS_BADGE: Record<string, string> = {
 function statusBadge(s?: string) {
   if (!s) return 'bg-gray-100 text-gray-700 border-gray-200';
   return STATUS_BADGE[s.toLowerCase()] ?? 'bg-blue-50 text-blue-700 border-blue-200';
-}
-
-function formatFileSize(bytes: number): string {
-  if (!bytes) return '0 B';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function flowRows(items: EntityFormItem[]): EntityFormItem[][] {
@@ -299,6 +300,7 @@ export function EntityFormView({
   const [activeTabId, setActiveTabId] = useState<string>('general');
   const [fields, setFields] = useState<EntityField[]>([]);
   const [conditions, setConditions] = useState<ConditionDefinition[]>([]);
+  const [checkIds, setCheckIds] = useState<string[]>([]);
   const [conditionMap, setConditionMap] = useState<Record<string, { label: string; type: string }>>({});
   const [resolved, setResolved] = useState<Record<string, ResolvedList>>({});
   const [persons, setPersons] = useState<Person[]>([]);
@@ -326,6 +328,12 @@ export function EntityFormView({
   const [workflowDef, setWorkflowDef] = useState<WorkflowDefinition | null>(null);
   const [interactionNavFeedback, setInteractionNavFeedback] = useState<string | null>(null);
   const [values, setValues] = useState<Record<string, string>>({});
+  const checkMessages = useMemo(
+    () => validationMessages(conditions, checkIds, values),
+    [conditions, checkIds, values],
+  );
+  const checkMessageFor = (name?: string | null) =>
+    checkMessages.find((item) => item.field && name && item.field === name)?.message;
   const [isDirty, setIsDirty] = useState(false);
   const [savingFields, setSavingFields] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
@@ -348,9 +356,10 @@ export function EntityFormView({
     setErr(null);
 
     try {
-      const [formRes, condList, fieldsRes, personsRes, groupsRes, wfListRes] = await Promise.all([
+      const [formRes, condList, entityTypeRes, fieldsRes, personsRes, groupsRes, wfListRes] = await Promise.all([
         api.getForm(entityType).catch(() => ({ layout: [], fields: [], tabs: [], cols: 12, row_height: 40 })),
         api.listConditions(entityType).catch(() => [] as ConditionDefinition[]),
+        api.getEntityType(entityType).catch(() => null),
         api.listFields(entityType).catch(() => [] as EntityField[]),
         api.listPersons({ limit: 200 }).catch(() => ({ items: [] })),
         api.listPersonGroups().catch(() => ({ items: [] })),
@@ -366,6 +375,7 @@ export function EntityFormView({
       for (const g of condList) cMap[g.id] = { label: g.label, type: g.type };
       setConditionMap(cMap);
       setConditions(condList);
+      setCheckIds(entityTypeRes?.validation_conditions || []);
       setFields(fieldsRes);
       setPersons(personsRes.items || []);
       setPersonGroups(groupsRes.items || []);
@@ -518,7 +528,7 @@ export function EntityFormView({
       return {
         key: it.i,
         name: it.fieldName || it.i,
-        label: it.label ?? undefined,
+        label: registryFieldLabel(it, fields),
         type: pickerType(it.fieldType, byName.get(it.fieldName || '')?.field_type),
         required: Boolean(it.required),
         options,
@@ -532,9 +542,14 @@ export function EntityFormView({
         allowDocModule: (it as any).allowDocModule ?? (it as any).allow_doc_module ?? true,
         docFolderFilter: (it as any).docFolderFilter ?? (it as any).doc_folder_filter ?? null,
         referenceEntityType:
+          byName.get(it.fieldName || '')?.reference_entity_type ||
           (it as any).referenceEntityType ||
           (it as any).reference_entity_type ||
           (it.fieldName === 'assigned_to' ? 'person' : it.fieldName === 'owner_group' ? 'person_group' : null),
+        referenceMultiple: Boolean(byName.get(it.fieldName || '')?.reference_multiple),
+        inputPrefix: fieldAffixText(it).prefix,
+        inputSuffix: fieldAffixText(it).suffix,
+        showSerialNumber: Boolean(it.showSerialNumber ?? it.show_serial_number),
       };
     }
     const f = byName.get(it.i);
@@ -547,6 +562,7 @@ export function EntityFormView({
     return {
       key: it.i,
       name: f.field_name,
+      label: (f.label || '').trim() || f.field_name,
       type: f.field_type,
       required: f.required,
       options,
@@ -554,6 +570,10 @@ export function EntityFormView({
       referenceEntityType:
         f.reference_entity_type ||
         (f.field_name === 'assigned_to' ? 'person' : f.field_name === 'owner_group' ? 'person_group' : null),
+      referenceMultiple: Boolean(f.reference_multiple),
+      inputPrefix: fieldAffixText(it).prefix,
+      inputSuffix: fieldAffixText(it).suffix,
+      showSerialNumber: Boolean(it.showSerialNumber ?? it.show_serial_number),
     };
   };
 
@@ -635,6 +655,10 @@ export function EntityFormView({
 
   const handleSaveFields = async () => {
     if (!currentEntity) return;
+    if (checkMessages.length > 0) {
+      setTransitionError(checkMessages[0].message);
+      return;
+    }
     setSavingFields(true);
     setTransitionError(null);
     setSaveSuccess(false);
@@ -1715,6 +1739,7 @@ export function EntityFormView({
                             if (!fieldDef) return null;
                             const isReadOnly = computeItemReadOnly(it);
                             const currentVal = values[it.i] ?? (it.fieldName ? values[it.fieldName] : '') ?? '';
+                            const checkText = checkMessageFor(fieldDef.name);
                             return (
                               <div key={it.i} style={{ gridColumn: `span ${span}` }} className="min-w-0">
                                 <FillCell
@@ -1727,6 +1752,7 @@ export function EntityFormView({
                                   context={{ entityType, entityId: activeId, recordValues: values }}
                                   onChange={(v) => handleValueChange(it, v)}
                                 />
+                                {checkText && <p className="mt-1 text-[11px] font-medium text-red-600">{checkText}</p>}
                               </div>
                             );
                           })}
@@ -1741,8 +1767,8 @@ export function EntityFormView({
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                           {fallbackFields.map((f) => (
+                            <div key={`fallback-${f.field_name}`} className="flex flex-col gap-1">
                             <FieldRow
-                              key={`fallback-${f.field_name}`}
                               def={{
                                 key: f.field_name,
                                 name: f.field_name,
@@ -1761,6 +1787,10 @@ export function EntityFormView({
                               readOnly={computeFallbackReadOnly(f.field_name)}
                               onChange={(v) => handleFallbackChange(f.field_name, v)}
                             />
+                            {checkMessageFor(f.field_name) && (
+                              <p className="text-[11px] font-medium text-red-600">{checkMessageFor(f.field_name)}</p>
+                            )}
+                            </div>
                           ))}
                         </div>
                       </div>
@@ -2005,9 +2035,12 @@ function makeInput(
       ? 'border-gray-200 bg-gray-100/90 text-gray-500 cursor-not-allowed select-none'
       : 'border-gray-300 bg-white text-gray-900 placeholder:text-gray-400 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600'
   }`;
+  const adorn = (node: ReactNode) => (
+    <FieldAffix prefix={def.inputPrefix} suffix={def.inputSuffix}>{node}</FieldAffix>
+  );
 
   if (def.type === 'long_text') {
-    return (
+    return adorn(
       <textarea
         id={id}
         value={value}
@@ -2017,7 +2050,7 @@ function makeInput(
         rows={textareaRows ?? 3}
         placeholder={def.placeholder || ''}
         className={`${cls} min-h-[36px] resize-none leading-relaxed`}
-      />
+      />,
     );
   }
   if (def.type === 'selection') {
@@ -2194,7 +2227,7 @@ function makeInput(
     return <FileInput def={def} value={value} onChange={onChange} readOnly={readOnly} />;
   }
   if (def.type === 'dropdown' || def.type === 'select') {
-    return (
+    return adorn(
       <div className="relative w-full">
         <select
           id={id}
@@ -2210,58 +2243,23 @@ function makeInput(
         </select>
         <Database className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-gray-400" />
         <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-gray-400" />
-      </div>
+      </div>,
     );
   }
   if (def.type === 'entity_reference' || def.referenceEntityType) {
-    const isPerson = def.referenceEntityType === 'person' || def.name === 'assigned_to' || def.name.toLowerCase().includes('person');
-    const isGroup = def.referenceEntityType === 'person_group' || def.name === 'owner_group' || def.name.toLowerCase().includes('group');
-
-    if (isPerson) {
-      return (
-        <div className="relative w-full">
-          <select
-            id={id}
-            value={value}
-            disabled={readOnly}
-            onChange={(e) => !readOnly && onChange(e.target.value)}
-            className="w-full appearance-none rounded-md border border-gray-300 bg-white pl-8 pr-8 py-2 text-xs text-gray-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600 shadow-2xs"
-          >
-            <option value="">{def.placeholder || 'Select Person…'}</option>
-            {persons.map((p) => (
-              <option key={p.person_id} value={p.person_id}>
-                {p.display_name} ({p.person_id})
-              </option>
-            ))}
-          </select>
-          <Users className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-gray-400" />
-          <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-gray-400" />
-        </div>
-      );
-    }
-
-    if (isGroup) {
-      return (
-        <div className="relative w-full">
-          <select
-            id={id}
-            value={value}
-            disabled={readOnly}
-            onChange={(e) => !readOnly && onChange(e.target.value)}
-            className="w-full appearance-none rounded-md border border-gray-300 bg-white pl-8 pr-8 py-2 text-xs text-gray-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600 shadow-2xs"
-          >
-            <option value="">{def.placeholder || 'Select Person Group…'}</option>
-            {personGroups.map((g) => (
-              <option key={g.group_name} value={g.group_name}>
-                {g.group_name} {g.description ? `— ${g.description}` : ''}
-              </option>
-            ))}
-          </select>
-          <Layers className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-gray-400" />
-          <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-gray-400" />
-        </div>
-      );
-    }
+    const recordSite = context?.recordValues?.site_id || context?.recordValues?.site || '';
+    return (
+      <CatalogPicker
+        id={id}
+        target={def.referenceEntityType || ''}
+        multiple={Boolean(def.referenceMultiple)}
+        value={value}
+        readOnly={readOnly}
+        siteId={recordSite}
+        placeholder={def.placeholder}
+        onChange={onChange}
+      />
+    );
   }
   const recordValues = context?.recordValues || {};
   const siteId = recordValues.site_id || recordValues.site || '';
@@ -2304,7 +2302,7 @@ function makeInput(
     datetime: 'datetime-local',
     time: 'time',
   };
-  return (
+  return adorn(
     <input
       id={id}
       type={nativeType[def.type] ?? 'text'}
@@ -2314,7 +2312,7 @@ function makeInput(
       onChange={(e) => !readOnly && onChange(e.target.value)}
       placeholder={def.placeholder || ''}
       className={cls}
-    />
+    />,
   );
 }
 
@@ -2591,54 +2589,16 @@ function FileInput({
       {files.length > 0 && (
         <div className="flex flex-col gap-1.5">
           {files.map((f, idx) => (
-            <div
-              key={idx}
-              className="flex items-center justify-between gap-2 rounded-md border border-gray-200 bg-white px-2.5 py-1.5 shadow-xs"
-            >
-              <div className="flex min-w-0 items-center gap-2">
-                <Paperclip className="h-3.5 w-3.5 shrink-0 text-blue-600" />
-                <span className="truncate text-xs font-medium text-gray-800" title={f.name}>
-                  {f.name}
-                </span>
-                {f.fromDocModule && (
-                  <span className="shrink-0 flex items-center gap-1 rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[9px] font-medium text-gray-700">
-                    <Folder className="h-2.5 w-2.5 text-gray-500" />
-                    {f.documentCode || 'Doc Library'}
-                  </span>
-                )}
-                <span className="shrink-0 font-mono text-[10px] text-gray-400">
-                  {formatFileSize(f.size)}
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                {f.dataUrl && (
-                  <a
-                    href={f.dataUrl}
-                    download={f.name}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={(e) => e.stopPropagation()}
-                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-blue-600 hover:bg-blue-50"
-                  >
-                    <span>{f.urlName && !f.dataUrl.startsWith('/api') ? 'Open Link' : 'Download'}</span>
-                    {f.urlName && !f.dataUrl.startsWith('/api') && <ExternalLink className="h-2.5 w-2.5" />}
-                  </a>
-                )}
-                {!readOnly && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      removeFile(idx);
-                    }}
-                    className="rounded p-1 text-gray-400 hover:bg-red-50 hover:text-red-600"
-                    title="Remove file"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-            </div>
+            <AttachmentCard
+              key={`${f.name}-${idx}`}
+              file={f}
+              readOnly={readOnly}
+              onDescriptionChange={(description) => {
+                if (readOnly) return;
+                commit(files.map((file, i) => (i === idx ? { ...file, description } : file)));
+              }}
+              onRemove={() => removeFile(idx)}
+            />
           ))}
         </div>
       )}
@@ -2700,7 +2660,7 @@ function DynamicTable({
   const commit = (next: Record<string, string>[]) => {
     if (readOnly) return;
     setRows(next);
-    onChange(JSON.stringify(next.filter((r) => Object.values(r).some((v) => v.trim() !== ''))));
+    onChange(JSON.stringify(next));
   };
 
   const addRow = () => {
@@ -2720,12 +2680,18 @@ function DynamicTable({
     commit(next);
   };
 
+  const showSerial = Boolean(def.showSerialNumber);
+  const colSpan = cols.length + (showSerial ? 1 : 0) + (readOnly ? 0 : 1);
+
   return (
     <div className="w-full overflow-hidden rounded-md border border-gray-300">
       <div className="overflow-x-auto">
         <table className="w-full border-collapse text-xs">
           <thead>
             <tr className="bg-gray-50 text-left text-gray-500">
+              {showSerial && (
+                <th className="w-10 border-b border-gray-200 px-2 py-1.5 text-center font-medium">No.</th>
+              )}
               {cols.map((c) => (
                 <th key={c} className="border-b border-gray-200 px-2 py-1.5 font-medium">
                   {c}
@@ -2737,13 +2703,18 @@ function DynamicTable({
           <tbody>
             {rows.length === 0 && (
               <tr>
-                <td colSpan={cols.length + (readOnly ? 0 : 1)} className="px-2 py-2 text-center text-[11px] text-gray-400">
+                <td colSpan={colSpan} className="px-2 py-2 text-center text-[11px] text-gray-400">
                   {readOnly ? 'No table rows entered.' : 'No rows yet — click “Add row”.'}
                 </td>
               </tr>
             )}
             {rows.map((row, ri) => (
               <tr key={ri} className="border-b border-gray-100 last:border-b-0">
+                {showSerial && (
+                  <td className="w-10 border-r border-gray-100 px-2 py-1 text-center font-mono text-[11px] text-gray-500">
+                    {ri + 1}
+                  </td>
+                )}
                 {cols.map((c) => (
                   <td key={c} className="border-r border-gray-100 px-1 py-1 last:border-r-0">
                     <input

@@ -118,6 +118,24 @@ def test_save_and_get_generic_form(test_db):
     assert stored_items["field:test-4"]["fieldType"] == "selection"
 
 
+def test_input_affix_round_trips(test_db):
+    layout = make_layout()
+    layout[1]["inputPrefix"] = "  "
+    layout[1]["inputSuffix"] = " KG "
+    created = save(test_db, "training", layout)
+    stored = {it["i"]: it for it in created["layout"]}
+    assert stored["field:test-2"]["inputPrefix"] is None
+    assert stored["field:test-2"]["inputSuffix"] == "KG"
+    again = {it["i"]: it for it in get_form("training", test_db)["layout"]}
+    assert again["field:test-2"]["inputSuffix"] == "KG"
+
+    layout[1]["input_prefix"] = "$"
+    layout[1].pop("inputPrefix", None)
+    created = save(test_db, "training", layout)
+    stored = {it["i"]: it for it in created["layout"]}
+    assert stored["field:test-2"]["inputPrefix"] == "$"
+
+
 def test_selection_and_dropdown_require_options(test_db):
     layout = make_layout()
     layout[3]["options"] = []
@@ -186,10 +204,12 @@ def test_table_requires_columns_and_round_trips(test_db):
     assert "at least one option" in str(exc.value.detail)
 
     layout[-1]["options"] = ["Equipment", "Lock / Tag No.", "Key Holder", "Remarks"]
+    layout[-1]["showSerialNumber"] = True
     created = save(test_db, "training", layout)
     stored = {it["i"]: it for it in created["layout"]}
     assert stored["field:test-14"]["fieldType"] == "table"
     assert stored["field:test-14"]["options"] == ["Equipment", "Lock / Tag No.", "Key Holder", "Remarks"]
+    assert stored["field:test-14"]["showSerialNumber"] is True
     assert stored["field:test-14"]["w"] == 12
 
 
@@ -569,6 +589,45 @@ def test_form_tabs_with_conditional_actions(test_db):
     fetched = get_form("permit", test_db)
     assert fetched["tabs"][1]["visibility_condition"]["action"] == "editable"
     assert fetched["layout"][1]["visibility_condition"]["action"] == "editable"
+
+
+def test_entity_reference_link_follows_the_field(test_db):
+    layout = [{
+        "i": "field:link",
+        "x": 0, "y": 0, "w": 6, "h": 1,
+        "fieldName": "linked_workorder",
+        "fieldType": "entity_reference",
+        "label": "Work order",
+        "referenceEntityType": "missing_type",
+    }]
+    _register(test_db, "permit", layout)
+    field = test_db.query(EntityField).filter_by(entity_type="permit", field_name="linked_workorder").one()
+    field.reference_entity_type = "workorder"
+    test_db.commit()
+
+    res = create_or_update_form(
+        EntityFormRequest(entity_type="permit", layout=[FormItem(**it) for it in layout]),
+        test_db,
+    )
+
+    item = next(it for it in res["layout"] if it.get("fieldName") == "linked_workorder")
+    assert item["referenceEntityType"] == "workorder"
+    test_db.refresh(field)
+    assert field.reference_entity_type == "workorder"
+
+
+def test_entity_reference_form_requires_a_target_on_the_field(test_db):
+    with pytest.raises(HTTPException) as exc:
+        save(test_db, "permit", [{
+            "i": "field:link",
+            "x": 0, "y": 0, "w": 6, "h": 1,
+            "fieldName": "linked_workorder",
+            "fieldType": "entity_reference",
+            "label": "Work order",
+            "referenceEntityType": "missing_type",
+        }])
+    assert exc.value.status_code == 400
+    assert "points at" in str(exc.value.detail)
 
 
 

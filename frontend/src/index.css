@@ -1,6 +1,9 @@
 @import "tailwindcss";
 
 /* Form builder: resize a field's columns from the right edge and its rows from the bottom. */
+.form-canvas .react-grid-item {
+  overflow: visible;
+}
 .form-canvas .react-grid-item > .react-resizable-handle {
   z-index: 20;
   background-image: none;
@@ -60,21 +63,26 @@
   background: #2563eb;
 }
 .form-canvas .react-grid-item > .react-resizable-handle.react-resizable-handle-se {
-  right: -4px;
-  bottom: -4px;
+  right: -1px;
+  bottom: -1px;
+  z-index: 21;
   width: 14px;
   height: 14px;
   cursor: nwse-resize;
+  background: transparent;
 }
 .form-canvas .react-grid-item > .react-resizable-handle.react-resizable-handle-se::after {
   content: "";
   position: absolute;
-  right: 2px;
-  bottom: 2px;
-  width: 7px;
-  height: 7px;
+  right: 0;
+  bottom: 0;
+  width: 10px;
+  height: 10px;
+  border: 0;
   border-right: 2px solid #2563eb;
   border-bottom: 2px solid #2563eb;
+  border-bottom-right-radius: 8px;
+  background: transparent;
 }
 
 /* 
@@ -117,4 +125,30 @@
 
 *:hover {
   scrollbar-color: rgba(148, 163, 184, 0.45) transparent;
+}
+
+/* Prefix or suffix joined to a form input, such as a unit of measure. */
+.field-affix-label {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  border-color: #d1d5db;
+  background: #f9fafb;
+  padding: 0 0.625rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #4b5563;
+  white-space: nowrap;
+}
+.field-affix-has-prefix input,
+.field-affix-has-prefix textarea,
+.field-affix-has-prefix select {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+.field-affix-has-suffix input,
+.field-affix-has-suffix textarea,
+.field-affix-has-suffix select {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
 }

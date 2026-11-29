@@ -1,13 +1,11 @@
 import {
   ArrowLeft,
   CheckCircle2,
-  Code2,
   Eye,
-  History,
   Loader2,
+  Settings2,
   Save,
   ShieldCheck,
-  Trash2,
   X,
 } from 'lucide-react';
 import type { ConditionDefinition } from '../../types';
@@ -19,15 +17,13 @@ interface FormToolbarProps {
   conditions: ConditionDefinition[];
   dirty: boolean;
   saving: boolean;
-  deleting: boolean;
   notice: { kind: 'ok' | 'err'; text: string } | null;
   onBack: () => void;
   onSave: () => void;
-  onDelete: () => void;
-  onOpenJson: () => void;
   onOpenPreview: () => void;
-  onOpenHistory?: () => void;
   onOpenConditionsList?: () => void;
+  settingsOpen?: boolean;
+  onOpenSettings?: () => void;
 }
 
 export function FormToolbar({
@@ -37,18 +33,16 @@ export function FormToolbar({
   conditions,
   dirty,
   saving,
-  deleting,
   notice,
   onBack,
   onSave,
-  onDelete,
-  onOpenJson,
   onOpenPreview,
-  onOpenHistory,
   onOpenConditionsList,
+  settingsOpen = false,
+  onOpenSettings,
 }: FormToolbarProps) {
   return (
-    <header className="flex h-14 shrink-0 flex-wrap items-center justify-between gap-3 border-b border-gray-200 bg-white px-4">
+    <header className="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-3 border-b border-gray-200 bg-white px-4 py-2">
       {/* Left side: Back & Title */}
       <div className="flex items-center gap-3">
         <button
@@ -95,16 +89,20 @@ export function FormToolbar({
           </span>
         )}
 
-        {/* Form History button */}
-        {onOpenHistory && (
+        {onOpenSettings && (
           <button
             type="button"
-            onClick={onOpenHistory}
-            title="View form layout version history"
-            className="flex items-center gap-1.5 rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 hover:border-gray-300 hover:bg-gray-50 transition-colors"
+            onClick={onOpenSettings}
+            aria-pressed={settingsOpen}
+            title="Form builder configuration"
+            className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              settingsOpen
+                ? 'border-blue-300 bg-blue-50 text-blue-700'
+                : 'border-gray-200 bg-white text-gray-700 hover:border-gray-300 hover:bg-gray-50'
+            }`}
           >
-            <History className="h-3.5 w-3.5 text-gray-500" />
-            <span className="hidden sm:inline">History</span>
+            <Settings2 className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Configuration</span>
           </button>
         )}
 
@@ -133,28 +131,6 @@ export function FormToolbar({
         >
           <Eye className="h-3.5 w-3.5 text-gray-500" />
           <span className="hidden sm:inline">Preview &amp; Test</span>
-        </button>
-
-        {/* JSON Import/Export */}
-        <button
-          type="button"
-          onClick={onOpenJson}
-          title="View, edit, or copy form schema as JSON"
-          className="flex items-center gap-1.5 rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 hover:border-gray-300 hover:bg-gray-50 transition-colors"
-        >
-          <Code2 className="h-3.5 w-3.5 text-gray-500" />
-          <span className="hidden sm:inline">JSON</span>
-        </button>
-
-        {/* Delete Layout */}
-        <button
-          type="button"
-          onClick={onDelete}
-          disabled={deleting || saving}
-          title="Delete form layout"
-          className="flex items-center gap-1 rounded-md border border-gray-200 bg-white p-1.5 text-xs text-gray-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600 disabled:opacity-50 transition-colors"
-        >
-          {deleting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
         </button>
 
         {/* Save Primary Button */}

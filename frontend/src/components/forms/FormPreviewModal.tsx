@@ -1,6 +1,7 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, type ReactNode } from 'react';
 import { AssetPicker } from '../runtime/AssetPicker';
 import { SafetyPlanField } from '../runtime/SafetyPlanField';
+import { CatalogPicker } from '../runtime/CatalogPicker';
 import {
   X,
   RotateCcw,
@@ -17,7 +18,6 @@ import {
   Database,
   Minus,
   Folder,
-  ExternalLink,
 } from 'lucide-react';
 import {
   GridLayout,
@@ -33,14 +33,67 @@ import type {
   ChecklistItem,
   AttachedFile,
   DocInfo,
+  EntityField,
 } from '../../types';
 import { DocumentPickerModal } from '../documents';
+import { FieldAffix, fieldAffixText } from './FieldAffix';
+import { AttachmentCard } from './AttachmentCard';
+import { FORM_GRID_MARGIN, registryFieldLabel } from './formUtils';
+import { api } from '../../api/client';
 import {
   isItemVisible,
   isItemReadOnly,
   isTabVisible,
+  validationMessages,
   withWorkflowStatus,
 } from '../../lib/conditions';
+
+/** Rows a block needs so its content stays inside the grid cell instead of covering the fields around it. */
+function rowsForContent(heightPx: number, rowHeight: number, marginY: number, baseRows: number): number {
+  if (heightPx <= 0 || rowHeight <= 0) return baseRows;
+  const pitch = rowHeight + marginY;
+  const rows = Math.ceil((heightPx + marginY) / pitch);
+  return Math.max(baseRows, rows);
+}
+
+function MeasuredBlock({
+  itemId,
+  baseRows,
+  rowHeight,
+  marginY,
+  onRows,
+  className,
+  children,
+}: {
+  itemId: string;
+  baseRows: number;
+  rowHeight: number;
+  marginY: number;
+  onRows: (itemId: string, rows: number) => void;
+  className?: string;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    const measure = () => {
+      const height = Math.ceil(node.getBoundingClientRect().height);
+      onRows(itemId, rowsForContent(height, rowHeight, marginY, baseRows));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [itemId, baseRows, rowHeight, marginY, onRows]);
+
+  return (
+    <div ref={ref} className={className}>
+      {children}
+    </div>
+  );
+}
 
 interface FormPreviewModalProps {
   entityType: string;
@@ -51,6 +104,7 @@ interface FormPreviewModalProps {
   workflowStates: string[];
   resolvedLists: Record<string, ResolvedList>;
   conditions: ConditionDefinition[];
+  fields?: EntityField[];
   onClose: () => void;
 }
 
@@ -63,27 +117,51 @@ export function FormPreviewModal({
   workflowStates,
   resolvedLists,
   conditions,
+  fields = [],
   onClose,
 }: FormPreviewModalProps) {
   const [values, setValues] = useState<Record<string, unknown>>({});
+  const [checkIds, setCheckIds] = useState<string[]>([]);
+  useEffect(() => {
+    let alive = true;
+    api.getEntityType(entityType)
+      .then((entity) => { if (alive) setCheckIds(entity.validation_conditions || []); })
+      .catch(() => { if (alive) setCheckIds([]); });
+    return () => { alive = false; };
+  }, [entityType]);
+  const checkMessages = useMemo(
+    () => validationMessages(conditions, checkIds, values),
+    [conditions, checkIds, values],
+  );
   const [simulatedStage, setSimulatedStage] = useState<string>(workflowStates[0] || 'Requested');
   const [showHidden, setShowHidden] = useState(false);
   const [showPayload, setShowPayload] = useState(false);
   const [activeTabId, setActiveTabId] = useState<string>(tabs[0]?.id || 'general');
 
   const containerRef = useRef<HTMLDivElement>(null);
-  const [containerWidth, setContainerWidth] = useState(800);
+  const [containerWidth, setContainerWidth] = useState(0);
+  const [fittedRows, setFittedRows] = useState<Record<string, number>>({});
+  const setFittedRow = useCallback((itemId: string, rows: number) => {
+    setFittedRows((prev) => (prev[itemId] === rows ? prev : { ...prev, [itemId]: rows }));
+  }, []);
 
   useEffect(() => {
-    const update = () => {
-      if (containerRef.current) {
-        setContainerWidth(containerRef.current.clientWidth);
-      }
-    };
+    const node = containerRef.current;
+    if (!node) return;
+    const update = () => setContainerWidth(node.clientWidth);
     update();
-    window.addEventListener('resize', update);
-    return () => window.removeEventListener('resize', update);
+    const observer = new ResizeObserver(update);
+    observer.observe(node);
+    return () => observer.disconnect();
   }, []);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
   const valuesForEvaluation = withWorkflowStatus(values, simulatedStage);
 
@@ -101,6 +179,7 @@ export function FormPreviewModal({
   const activeTab = visibleTabs.find((t) => t.id === activeTabId) || visibleTabs[0];
   const currentTabId = activeTab?.id || activeTabId || 'general';
 
+  const marginY = FORM_GRID_MARGIN[1];
   const visibleItems = items.filter((it) => {
     if (visibleTabs.length > 1) {
       const itemTab = it.tabId || it.tab_id || visibleTabs[0]?.id || 'general';
@@ -109,13 +188,16 @@ export function FormPreviewModal({
     if (showHidden) return true;
     return isItemVisible(it, items, valuesForEvaluation, conditions);
   });
+  const previewLayout = visibleItems.map((it) => {
+    const fitted = fittedRows[it.i];
+    const base = it.h || 1;
+    if (!fitted || fitted <= base) return it;
+    return { ...it, h: fitted };
+  });
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs" onMouseDown={onClose}>
-      <div
-        className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-2xl"
-        onMouseDown={(e) => e.stopPropagation()}
-      >
+    <div className="fixed inset-0 z-50 flex h-full w-full flex-col bg-slate-100">
+      <div className="flex h-full min-h-0 w-full flex-col bg-white">
         {/* Modal Header */}
         <div className="flex items-center justify-between border-b border-gray-200 bg-white px-5 py-3.5">
           <div className="flex items-center gap-2.5">
@@ -208,8 +290,8 @@ export function FormPreviewModal({
         {/* Modal Main Area */}
         <div className="flex min-h-0 flex-1 overflow-hidden bg-white">
           {/* Form Fill Canvas */}
-          <div ref={containerRef} className="min-h-0 flex-1 overflow-y-auto p-6 sm:p-8 bg-white">
-            <div className="mx-auto max-w-3xl rounded-xl border border-gray-200 bg-white p-8 sm:p-10 shadow-xs">
+          <div className="min-h-0 flex-1 overflow-y-auto bg-slate-100 p-6 sm:p-8">
+            <div ref={containerRef} className="w-full">
               {/* Document Sheet Heading */}
               <div className="mb-6">
                 <h3 className="text-base sm:text-lg font-semibold text-gray-900">
@@ -246,13 +328,13 @@ export function FormPreviewModal({
                 </div>
               ) : (
                 <GridLayout
-                  width={containerWidth > 0 ? Math.min(containerWidth - 96, 750) : 700}
-                  layout={visibleItems}
+                  width={containerWidth > 0 ? containerWidth : 960}
+                  layout={previewLayout}
                   compactor={verticalCompactor}
                   gridConfig={{
                     cols,
                     rowHeight,
-                    margin: [16, 16],
+                    margin: [FORM_GRID_MARGIN[0], marginY],
                     containerPadding: [0, 0],
                   }}
                   dragConfig={{ enabled: false }}
@@ -304,43 +386,51 @@ export function FormPreviewModal({
                     const resolved = it.optionsList ? resolvedLists[it.optionsList] : null;
 
                     return (
-                      <div
-                        key={it.i}
-                        className={`flex h-full w-full flex-col justify-center py-1 transition-all ${
-                          isHidden
-                            ? 'opacity-40 border border-dashed border-gray-300 rounded-lg p-2'
-                            : ''
-                        }`}
-                      >
-                        <label className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-gray-900">
-                          <span className="truncate">{it.label || key}</span>
-                          {it.required && <span className="text-red-500">*</span>}
-                          {it.placeholder && (
-                            <span title={it.placeholder}>
-                              <Info className="h-3.5 w-3.5 text-gray-400 cursor-help" />
-                            </span>
-                          )}
-                          {readOnly && (
-                            <span className="rounded bg-amber-50 border border-amber-200 px-1 font-mono text-[9px] font-semibold text-amber-700">
-                              Read-only
-                            </span>
-                          )}
-                          {isHidden && (
-                            <span className="rounded bg-gray-100 px-1 font-mono text-[9px] text-gray-500">
-                              (Hidden by rule)
-                            </span>
-                          )}
-                        </label>
+                      <div key={it.i} className="h-full w-full overflow-visible">
+                        <MeasuredBlock
+                          itemId={it.i}
+                          baseRows={it.h || 1}
+                          rowHeight={rowHeight}
+                          marginY={marginY}
+                          onRows={setFittedRow}
+                          className={`flex w-full flex-col py-1 ${
+                            isHidden ? 'rounded-lg border border-dashed border-gray-300 p-2 opacity-40' : ''
+                          }`}
+                        >
+                          <label className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-gray-900">
+                            <span className="truncate">{registryFieldLabel(it, fields)}</span>
+                            {it.required && <span className="text-red-500">*</span>}
+                            {it.placeholder && (
+                              <span title={it.placeholder}>
+                                <Info className="h-3.5 w-3.5 text-gray-400 cursor-help" />
+                              </span>
+                            )}
+                            {readOnly && (
+                              <span className="rounded bg-amber-50 border border-amber-200 px-1 font-mono text-[9px] font-semibold text-amber-700">
+                                Read-only
+                              </span>
+                            )}
+                            {isHidden && (
+                              <span className="rounded bg-gray-100 px-1 font-mono text-[9px] text-gray-500">
+                                (Hidden by rule)
+                              </span>
+                            )}
+                          </label>
 
-                        <div className="min-w-0 flex-1">
-                          <InteractiveControl
-                            item={it}
-                            value={val}
-                            readOnly={readOnly}
-                            resolved={resolved}
-                            onChange={(v) => handleInputChange(key, v)}
-                          />
-                        </div>
+                          <div className="min-w-0">
+                            <InteractiveControl
+                              item={it}
+                              value={val}
+                              readOnly={readOnly}
+                              resolved={resolved}
+                              fields={fields}
+                              onChange={(v) => handleInputChange(key, v)}
+                            />
+                            {checkMessages.filter((item) => item.field && item.field === (it.fieldName || it.field_name)).map((item) => (
+                              <p key={item.message} className="mt-1 text-[11px] font-medium text-red-600">{item.message}</p>
+                            ))}
+                          </div>
+                        </MeasuredBlock>
                       </div>
                     );
                   })}
@@ -382,12 +472,6 @@ function parsePreviewFileList(value: unknown): AttachedFile[] {
     } catch {}
   }
   return [];
-}
-
-function formatFileSizePreview(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function InteractiveFileInput({
@@ -617,54 +701,16 @@ function InteractiveFileInput({
       {files.length > 0 && (
         <div className="flex flex-col gap-1.5">
           {files.map((f, idx) => (
-            <div
-              key={idx}
-              className="flex items-center justify-between gap-2 rounded-md border border-gray-200 bg-white px-2.5 py-1.5 shadow-xs"
-            >
-              <div className="flex min-w-0 items-center gap-2">
-                <Paperclip className="h-3.5 w-3.5 shrink-0 text-blue-600" />
-                <span className="truncate text-xs font-medium text-gray-800" title={f.name}>
-                  {f.name}
-                </span>
-                {f.fromDocModule && (
-                  <span className="shrink-0 flex items-center gap-1 rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[9px] font-medium text-gray-700">
-                    <Folder className="h-2.5 w-2.5 text-gray-500" />
-                    {f.documentCode || 'Doc Library'}
-                  </span>
-                )}
-                <span className="shrink-0 font-mono text-[10px] text-gray-400">
-                  {formatFileSizePreview(f.size)}
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                {f.dataUrl && (
-                  <a
-                    href={f.dataUrl}
-                    download={f.name}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={(e) => e.stopPropagation()}
-                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-blue-600 hover:bg-blue-50"
-                  >
-                    <span>{f.urlName && !f.dataUrl.startsWith('/api') ? 'Open Link' : 'Download'}</span>
-                    {f.urlName && !f.dataUrl.startsWith('/api') && <ExternalLink className="h-2.5 w-2.5" />}
-                  </a>
-                )}
-                {!readOnly && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      removeFile(idx);
-                    }}
-                    className="rounded p-1 text-gray-400 hover:bg-red-50 hover:text-red-600"
-                    title="Remove file"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-            </div>
+            <AttachmentCard
+              key={`${f.name}-${idx}`}
+              file={f}
+              readOnly={readOnly}
+              onDescriptionChange={(description) => {
+                if (readOnly) return;
+                commit(files.map((file, i) => (i === idx ? { ...file, description } : file)));
+              }}
+              onRemove={() => removeFile(idx)}
+            />
           ))}
         </div>
       )}
@@ -691,16 +737,22 @@ function InteractiveControl({
   value,
   readOnly,
   resolved,
+  fields,
   onChange,
 }: {
   item: EntityFormItem;
   value: unknown;
   readOnly: boolean;
   resolved?: ResolvedList | null;
+  fields: EntityField[];
   onChange: (v: unknown) => void;
 }) {
   const type = item.fieldType || 'text';
   const hiddenSet = new Set(item.hiddenOptions || item.hidden_options || []);
+  const affix = fieldAffixText(item);
+  const adorn = (node: ReactNode) => (
+    <FieldAffix prefix={affix.prefix} suffix={affix.suffix}>{node}</FieldAffix>
+  );
 
   const inputCls = `w-full rounded-md border px-3 py-2 text-xs transition-colors shadow-2xs ${
     readOnly
@@ -880,7 +932,7 @@ function InteractiveControl({
   if (type === 'dropdown') {
     const rawOpts = resolved?.kind === 'options' ? (resolved.items as string[]) : item.options || [];
     const opts = rawOpts.filter((o) => !hiddenSet.has(o));
-    return (
+    return adorn(
       <div className="relative w-full">
         <select
           value={String(value || '')}
@@ -897,7 +949,7 @@ function InteractiveControl({
         </select>
         <Database className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-gray-400" />
         <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-gray-400" />
-      </div>
+      </div>,
     );
   }
 
@@ -974,6 +1026,8 @@ function InteractiveControl({
 
     const canAdd = !readOnly && item.allowAddRows !== false && (!item.maxRows || rows.length < item.maxRows);
     const canDelete = !readOnly && item.allowDeleteRows !== false && (!item.minRows || rows.length > item.minRows);
+    const showSerial = Boolean(item.showSerialNumber || item.show_serial_number);
+    const colSpan = cols.length + (showSerial ? 1 : 0) + (readOnly ? 0 : 1);
 
     return (
       <div className="w-full overflow-hidden rounded-md border border-gray-300 bg-white">
@@ -981,6 +1035,9 @@ function InteractiveControl({
           <table className="w-full border-collapse text-xs">
             <thead>
               <tr className="bg-gray-50 text-left text-gray-500">
+                {showSerial && (
+                  <th className="w-10 border-b border-gray-200 px-2 py-1.5 text-center font-medium">No.</th>
+                )}
                 {cols.map((c) => (
                   <th key={c} className="border-b border-gray-200 px-2.5 py-1.5 font-medium">
                     {c}
@@ -992,13 +1049,18 @@ function InteractiveControl({
             <tbody>
               {rows.length === 0 && (
                 <tr>
-                  <td colSpan={cols.length + (readOnly ? 0 : 1)} className="px-3 py-3 text-center text-xs text-gray-400">
+                  <td colSpan={colSpan} className="px-3 py-3 text-center text-xs text-gray-400">
                     {readOnly ? 'No table rows recorded.' : (item.emptyStateText || 'No rows yet — click “Add row”.')}
                   </td>
                 </tr>
               )}
               {rows.map((row, ri) => (
                 <tr key={ri} className="border-b border-gray-100 last:border-b-0">
+                  {showSerial && (
+                    <td className="w-10 border-r border-gray-100 px-2 py-1 text-center font-mono text-[11px] text-gray-500">
+                      {ri + 1}
+                    </td>
+                  )}
                   {cols.map((c) => (
                     <td key={c} className="border-r border-gray-100 px-1 py-1 last:border-r-0">
                       <input
@@ -1075,8 +1137,23 @@ function InteractiveControl({
     );
   }
 
-  if (type === 'long_text') {
+  if (type === 'entity_reference') {
+    const registered = fields.find((field) => field.field_name === (item.fieldName || item.field_name));
+    const target = (registered?.reference_entity_type || item.referenceEntityType || item.reference_entity_type || '').trim();
     return (
+      <CatalogPicker
+        target={target}
+        multiple={Boolean(registered?.reference_multiple)}
+        value={String(value || '')}
+        readOnly={readOnly}
+        placeholder={item.placeholder || 'Select…'}
+        onChange={(next) => onChange(next)}
+      />
+    );
+  }
+
+  if (type === 'long_text') {
+    return adorn(
       <textarea
         rows={3}
         disabled={readOnly}
@@ -1084,11 +1161,11 @@ function InteractiveControl({
         onChange={(e) => onChange(e.target.value)}
         placeholder={item.placeholder || 'Enter details…'}
         className={`${inputCls} resize-none min-h-[60px] leading-relaxed`}
-      />
+      />,
     );
   }
 
-  return (
+  return adorn(
     <input
       type={type === 'number' ? 'number' : type === 'date' ? 'date' : 'text'}
       disabled={readOnly}
@@ -1096,6 +1173,6 @@ function InteractiveControl({
       onChange={(e) => onChange(e.target.value)}
       placeholder={item.placeholder || ''}
       className={inputCls}
-    />
+    />,
   );
 }

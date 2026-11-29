@@ -34,6 +34,34 @@ def test_role_atom(test_db):
     assert res3.passed is True
 
 
+def test_date_compares_with_another_field_and_accepts_screen_operators(test_db):
+    c = _cond(test_db, cid="cond_end_after_start", label="End date is after the start date", definition={
+        "logic": "AND",
+        "rules": [{"type": "date", "field": "end_date", "operator": "gt", "value": {"field": "start_date"}}],
+    })
+    assert evaluate_condition(test_db, c, {"start_date": "2026-02-01", "end_date": "2026-02-03"}, actor_id="u").passed is True
+    assert evaluate_condition(test_db, c, {"start_date": "2026-02-03", "end_date": "2026-02-01"}, actor_id="u").passed is False
+    assert evaluate_condition(test_db, c, {"start_date": "2026-02-01"}, actor_id="u").passed is True
+    assert evaluate_condition(test_db, c, {"end_date": "2026-02-01"}, actor_id="u").passed is True
+
+    fixed = _cond(test_db, cid="cond_after_fixed", definition={
+        "logic": "AND",
+        "rules": [{"type": "date", "field": "end_date", "operator": "gt", "value": "2026-01-01"}],
+    })
+    assert evaluate_condition(test_db, fixed, {"end_date": "2026-02-01"}, actor_id="u").passed is True
+    assert evaluate_condition(test_db, fixed, {}, actor_id="u").passed is False
+
+
+def test_number_compares_with_another_field(test_db):
+    c = _cond(test_db, cid="cond_hours", definition={
+        "logic": "AND",
+        "rules": [{"type": "attribute", "field": "actual_hours", "operator": "gt", "value": {"field": "planned_hours"}}],
+    })
+    assert evaluate_condition(test_db, c, {"planned_hours": 4, "actual_hours": 5}, actor_id="u").passed is True
+    assert evaluate_condition(test_db, c, {"planned_hours": 5, "actual_hours": 4}, actor_id="u").passed is False
+    assert evaluate_condition(test_db, c, {"planned_hours": 5}, actor_id="u").passed is True
+
+
 def test_attribute_numeric_and_string(test_db):
     c = _cond(test_db, cid="cond_cost", definition={
         "logic": "AND", "rules": [{"type": "attribute", "field": "estimated_cost", "operator": "le", "value": 5000}]
