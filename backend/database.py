@@ -58,13 +58,13 @@ def _ensure_column(db: Session, table: str, column: str, ddl: str) -> None:
                 db.execute(text(f"ALTER TABLE {table} ADD COLUMN {ddl}"))
                 db.commit()
     except Exception:
-        pass
+        db.rollback()
 
 def ensure_schema_compatibility(db: Session) -> None:
     """Idempotently ensures backward compatibility schema columns exist without altering or dropping any data."""
     _ensure_column(db, "entity_field", "label", "label VARCHAR(100)")
     _ensure_column(db, "entity_field", "autonumber_sequence", "autonumber_sequence VARCHAR(50)")
-    _ensure_column(db, "entity_field", "reference_multiple", "reference_multiple BOOLEAN DEFAULT 0")
+    _ensure_column(db, "entity_field", "reference_multiple", "reference_multiple BOOLEAN DEFAULT false")
     _ensure_column(db, "entity_field", "autonumber_level", "autonumber_level VARCHAR(20)")
     _ensure_column(db, "app_user", "person_id", "person_id VARCHAR(50)")
     _ensure_column(db, "entity_form", "version_number", "version_number INTEGER DEFAULT 1")
