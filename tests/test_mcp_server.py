@@ -115,7 +115,7 @@ def setup_mcp_db(test_db, monkeypatch):
 def test_mcp_server_registration():
     """Verify all tools across modules including asset hierarchy are properly registered."""
     tools = mcp._tool_manager.list_tools()
-    assert len(tools) >= 73
+    assert len(tools) >= 84
     tool_names = {t.name for t in tools}
 
     # Core module coverage
@@ -148,6 +148,25 @@ def test_mcp_server_registration():
     assert "hierarchy_drilldown" in tool_names
     assert "user_set_active_actor" in tool_names
     assert "user_get_active_actor" in tool_names
+    assert "reports_list" in tool_names
+    assert "reports_save" in tool_names
+    assert "assets_bulk_create" in tool_names
+    assert "assets_bulk_update" in tool_names
+    assert "locations_bulk_create" in tool_names
+    assert "locations_bulk_update" in tool_names
+    assert "people_bulk_create" in tool_names
+    assert "people_bulk_update" in tool_names
+    assert "records_bulk_create" in tool_names
+    for name in (
+        "records_update", "records_delete", "reports_rename", "forms_delete",
+        "lists_save", "lists_delete", "roles_create", "roles_delete",
+        "escalations_create", "escalations_delete", "hazards_create", "hazards_delete",
+        "safety_plans_create", "safety_plans_delete", "company_sets_create", "companies_create",
+        "organizations_create", "sites_create", "sites_delete",
+        "classifications_create", "classifications_delete",
+        "failure_nodes_create", "failure_codes_update", "failure_nodes_delete",
+    ):
+        assert name in tool_names
 
 
 def test_mcp_context_acting_on_behalf_of_users():
@@ -644,3 +663,282 @@ def test_mcp_asset_hierarchy_tools(test_db):
     assert del_sub_loc["success"] is True
     del_main_loc = location_delete(site_id="BEDFORD", location_id="MCP_TEST_WAREHOUSE")
     assert del_main_loc["success"] is True
+
+
+def test_mcp_print_views_and_entity_checks():
+    """A print view stores paper and a repeating footer, and an entity can store its checks."""
+    from backend.mcp_server.tools.reports import reports_delete, reports_get, reports_save
+    from backend.mcp_server.tools.entity import entity_field_create, entity_type_update
+
+    saved = reports_save(
+        entity_type="workorder",
+        name="MCP packet",
+        paper_size="letter",
+        orientation="landscape",
+        is_default=False,
+        blocks=[
+            {"id": "band", "kind": "header", "text": "Packet", "left": "Plant", "right": "No."},
+            {"id": "foot", "kind": "footer", "text": "Copy", "left": "Plant", "right": "End"},
+            {"id": "title", "kind": "heading", "text": "Work"},
+        ],
+    )
+    assert saved["success"] is True, saved
+    report = saved["report"]
+    assert report["paper_size"] == "letter"
+    assert report["orientation"] == "landscape"
+    assert any(block["kind"] == "footer" and block["text"] == "Copy" for block in report["blocks"])
+
+    fetched = reports_get(report["id"])
+    assert fetched["success"] is True
+    assert fetched["report"]["name"] == "MCP packet"
+    assert reports_delete(report["id"])["success"] is True
+
+    updated = entity_type_update(
+        "workorder",
+        list_columns=[{"source": "builtin", "key": "title"}, {"source": "field", "key": "priority"}],
+        validation_conditions=["cond_role_supervisor"],
+    )
+    assert updated["success"] is True
+    assert updated["entity_type"]["list_columns"][1]["key"] == "priority"
+    assert updated["entity_type"]["validation_conditions"] == ["cond_role_supervisor"]
+
+    reference = entity_field_create(
+        entity_type="workorder",
+        field_name="linked_jobs",
+        field_type="entity_reference",
+        label="Linked jobs",
+        reference_entity_type="workorder",
+        reference_multiple=True,
+    )
+    assert reference["success"] is True
+    assert reference["field"]["reference_multiple"] is True
+
+
+def test_mcp_bulk_load_and_update():
+    """Assets, locations, people, and records can be loaded and updated as a set."""
+    from backend.models.organization import CompanySet, Organization, Site
+    from backend.mcp_server.tools.bulk import (
+        assets_bulk_create,
+        assets_bulk_update,
+        locations_bulk_create,
+        locations_bulk_update,
+        people_bulk_create,
+        people_bulk_update,
+        records_bulk_create,
+    )
+    from backend.mcp_server.tools.asset_hierarchy import asset_delete, location_delete
+    from backend.mcp_server.context import get_db_session
+    with get_db_session() as db:
+        if not db.query(Site).filter(Site.site_id == "BULK").first():
+            db.add(CompanySet(set_id="BULKSET", description="Bulk", auto_add_companies=True, status="ACTIVE"))
+            db.add(Organization(org_id="BULKORG", name="Bulk", company_set_id="BULKSET", base_currency_1="USD", status="ACTIVE"))
+            db.add(Site(site_id="BULK", org_id="BULKORG", name="Bulk site", status="ACTIVE"))
+            db.commit()
+
+    locations = locations_bulk_create([
+        {"location_id": "BULK_YARD", "site_id": "BULK", "description": "Yard", "type": "OPERATING"},
+        {"location_id": "BULK_BAY", "site_id": "BULK", "description": "Bay", "parent_location_id": "BULK_YARD"},
+    ])
+    assert locations["success"] is True, locations
+    assert locations["applied"] == 2
+
+    renamed = locations_bulk_update([
+        {"site_id": "BULK", "location_id": "BULK_BAY", "description": "Bay 1"},
+        {"site_id": "BULK", "location_id": "MISSING"},
+    ])
+    assert renamed["success"] is False
+    assert renamed["applied"] == 1
+    assert renamed["failed"] == 1
+
+    assets = assets_bulk_create([
+        {"asset_id": "BULK_PUMP", "site_id": "BULK", "name": "Pump", "location_id": "BULK_YARD"},
+        {"asset_id": "BULK_MOTOR", "site_id": "BULK", "name": "Motor", "parent_asset_id": "BULK_PUMP"},
+    ])
+    assert assets["success"] is True, assets
+    assert assets["applied"] == 2
+
+    moved = assets_bulk_update([
+        {"site_id": "BULK", "asset_id": "BULK_PUMP", "status": "IN_REPAIR"},
+    ])
+    assert moved["success"] is True
+    assert moved["results"][0]["result"]["asset"]["status"] == "IN_REPAIR"
+
+    people = people_bulk_create([
+        {"person_id": "BULK.ONE", "display_name": "Bulk One"},
+        {"person_id": "BULK.TWO", "display_name": "Bulk Two"},
+    ])
+    assert people["success"] is True, people
+
+    people_changed = people_bulk_update([
+        {"person_id": "BULK.ONE", "primary_shift": "DAY"},
+    ])
+    assert people_changed["success"] is True
+
+    records = records_bulk_create(
+        "workorder",
+        [
+            {"custom_fields": {"title": "Bulk one", "priority": "High"}},
+            {"custom_fields": {"title": "Bulk two", "priority": "Low"}},
+        ],
+        on_behalf_of="bob.technician@compassx.io",
+    )
+    assert records["success"] is True, records
+    assert records["applied"] == 2
+
+    asset_delete(site_id="BULK", asset_id="BULK_MOTOR")
+    asset_delete(site_id="BULK", asset_id="BULK_PUMP")
+    location_delete(site_id="BULK", location_id="BULK_BAY")
+    location_delete(site_id="BULK", location_id="BULK_YARD")
+
+
+def test_mcp_covers_the_areas_a_user_asks_for():
+    """Create, edit, and delete the areas the agent previously could not finish."""
+    from backend.mcp_server.tools.entity import entity_field_delete, entity_type_create, entity_type_delete
+    from backend.mcp_server.tools.forms import forms_get
+    from backend.mcp_server.tools.master_data import (
+        classifications_create,
+        classifications_delete,
+        classifications_update,
+        companies_create,
+        companies_delete,
+        companies_update,
+        company_sets_create,
+        company_sets_delete,
+        escalations_create,
+        escalations_delete,
+        escalations_update,
+        failure_codes_delete,
+        failure_codes_update,
+        failure_nodes_create,
+        failure_nodes_delete,
+        hazards_create,
+        hazards_delete,
+        hazards_update,
+        lists_delete,
+        lists_publish,
+        lists_save,
+        organizations_create,
+        organizations_delete,
+        organizations_update,
+        roles_create,
+        roles_delete,
+        roles_update,
+        safety_plans_create,
+        safety_plans_delete,
+        safety_plans_update,
+        sites_create,
+        sites_delete,
+        sites_update,
+    )
+    from backend.mcp_server.tools.records import records_create, records_delete, records_get, records_update
+    from backend.mcp_server.tools.reports import reports_rename, reports_save
+    from backend.mcp_server.tools.workflow import workflow_publish, workflow_save_draft, workflow_validate
+
+    created = entity_type_create("mcpfix_job", "MCP fix job")
+    assert created["success"] is True, created
+    removed = entity_field_delete("mcpfix_job", "title")
+    assert removed["success"] is True, removed
+    form = forms_get("mcpfix_job")
+    names = {item.get("fieldName") or item.get("field_name") or item.get("i") for item in form["form"]["layout"]}
+    assert "title" not in names
+
+    draft = workflow_save_draft(
+        "mcpfix_job",
+        {
+            "states": [{"id": "Draft", "label": "Draft"}, {"id": "Closed", "label": "Closed"}],
+            "transitions": [{"from": "Draft", "event": "CLOSE", "to": "Closed"}],
+        },
+    )
+    assert draft["success"] is True, draft
+    assert draft["workflow"]["definition"]["states"] == ["Draft", "Closed"]
+    workflow_id = draft["workflow"]["id"]
+    checked = workflow_validate(workflow_id)
+    assert checked["success"] is True and checked["valid"] is True, checked
+    published = workflow_publish(workflow_id)
+    assert published["success"] is True, published
+
+    record = records_create("mcpfix_job", custom_fields={"description": "first"})
+    assert record["success"] is True, record
+    changed = records_update("mcpfix_job", record["id"], {"description": "changed"})
+    assert changed["success"] is True, changed
+    assert changed["record"]["custom_fields"]["description"] == "changed"
+    deleted_record = records_delete("mcpfix_job", record["id"])
+    assert deleted_record["success"] is True, deleted_record
+    missing = records_get("mcpfix_job", record["id"])
+    assert missing["success"] is False
+
+    view = reports_save(
+        "mcpfix_job",
+        "MCP fix packet",
+        [{"id": "h", "kind": "heading", "text": "Packet", "x": 0, "y": 0, "w": 12, "h": 1}],
+    )
+    assert view["success"] is True, view
+    renamed = reports_rename(view["report"]["id"], "MCP fix packet edited")
+    assert renamed["success"] is True
+    assert renamed["report"]["name"] == "MCP fix packet edited"
+
+    saved_list = lists_save("mcpfix_list", ["One", "Two"], description="Agent list")
+    assert saved_list["success"] is True, saved_list
+    published_list = lists_publish("mcpfix_list")
+    assert published_list["success"] is True, published_list
+    edited_list = lists_save("mcpfix_list", ["One", "Two", "Three"])
+    assert edited_list["success"] is True, edited_list
+
+    role = roles_create("MCP fix role", "EMAIL_ADDRESS", role_id="MCPFIX_ROLE", email_address="mcpfix@example.com")
+    assert role["success"] is True, role
+    role_edit = roles_update("MCPFIX_ROLE", name="MCP fix role edited")
+    assert role_edit["success"] is True, role_edit
+
+    watch = escalations_create("MCP fix watch", escalation_id="MCPFIX_WATCH", entity_type="mcpfix_job")
+    assert watch["success"] is True, watch
+    watch_edit = escalations_update("MCPFIX_WATCH", description="Edited watch")
+    assert watch_edit["success"] is True, watch_edit
+
+    company_set = company_sets_create("MCPFIX", "MCP fix set")
+    assert company_set["success"] is True, company_set
+    company = companies_create("MCPFIXCO", "MCPFIX", "MCP fix company")
+    assert company["success"] is True, company
+    company_edit = companies_update("MCPFIX", "MCPFIXCO", name="MCP fix company edited")
+    assert company_edit["success"] is True, company_edit
+    org = organizations_create("MCPFIX", "MCP fix org", "MCPFIX")
+    assert org["success"] is True, org
+    org_edit = organizations_update("MCPFIX", description="Edited org")
+    assert org_edit["success"] is True, org_edit
+    site = sites_create("MCPFIX", "MCPFIX", "MCP fix site")
+    assert site["success"] is True, site
+    site_edit = sites_update("MCPFIX", description="Edited site")
+    assert site_edit["success"] is True, site_edit
+
+    hazard = hazards_create("MCPFIX_HAZ", "MCP fix hazard", site_id="MCPFIX")
+    assert hazard["success"] is True, hazard
+    hazard_edit = hazards_update("MCPFIX_HAZ", description="Edited hazard")
+    assert hazard_edit["success"] is True, hazard_edit
+    plan = safety_plans_create("MCPFIX_PLAN", "MCPFIX", "MCP fix plan", hazard_ids=["MCPFIX_HAZ"])
+    assert plan["success"] is True, plan
+    plan_edit = safety_plans_update("MCPFIX_PLAN", description="Edited plan")
+    assert plan_edit["success"] is True, plan_edit
+
+    klass = classifications_create("MCPFIX", "MCP fix class", org_id="MCPFIX")
+    assert klass["success"] is True, klass
+    class_id = klass.get("classstructure_id") or "CS_MCPFIX"
+    klass_edit = classifications_update(class_id, "MCP fix class edited")
+    assert klass_edit["success"] is True, klass_edit
+
+    failure = failure_nodes_create("MCPFIX", "MCPFIX", "MCP fix class", "class")
+    assert failure["success"] is True, failure
+    failure_edit = failure_codes_update("MCPFIX", "MCPFIX", "MCP fix class edited")
+    assert failure_edit["success"] is True, failure_edit
+
+    assert failure_nodes_delete(failure["id"])["success"] is True
+    assert failure_codes_delete("MCPFIX", "MCPFIX")["success"] is True
+    assert classifications_delete(class_id)["success"] is True
+    assert safety_plans_delete("MCPFIX_PLAN")["success"] is True
+    assert hazards_delete("MCPFIX_HAZ")["success"] is True
+    assert sites_delete("MCPFIX")["success"] is True
+    assert companies_delete("MCPFIX", "MCPFIXCO")["success"] is True
+    assert organizations_delete("MCPFIX")["success"] is True
+    assert company_sets_delete("MCPFIX")["success"] is True
+    assert escalations_delete("MCPFIX_WATCH")["success"] is True
+    assert roles_delete("MCPFIX_ROLE")["success"] is True
+    assert lists_delete("mcpfix_list")["success"] is True
+    assert entity_type_delete("mcpfix_job")["success"] is True

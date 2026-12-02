@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
-import { Printer } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Printer } from 'lucide-react';
 import { api } from '../../api/client';
 import { navigate } from '../../lib/router';
 import { printPieces } from '../../lib/printValue';
+import { bodyRows, MARGIN_MM, paginateBlocks, paperMm, ROW_MM, type PageOrientation, type PaperSize } from '../../lib/printPages';
 import type { EntityField, EntityRecord, ReportBlock, ReportLayout, ResolvedList } from '../../types';
 
 interface PrintPageProps {
@@ -14,7 +15,7 @@ interface PrintPageProps {
 function placedBlocks(blocks: ReportBlock[]) {
   let cursor = 0;
   return blocks.map((block) => {
-    const h = block.h ?? (block.kind === 'heading' || block.kind === 'section' ? 1 : block.kind === 'header' ? 3 : block.kind === 'choices' || block.kind === 'table' ? 6 : block.kind === 'signoff' ? 4 : 2);
+    const h = block.h ?? (block.kind === 'heading' || block.kind === 'section' ? 1 : block.kind === 'header' ? 3 : block.kind === 'footer' ? 2 : block.kind === 'choices' || block.kind === 'table' ? 6 : block.kind === 'signoff' ? 4 : 2);
     const w = block.w ?? (block.kind === 'field' || block.kind === 'yes_no' ? 6 : 12);
     const x = block.x ?? 0;
     const y = block.y ?? cursor;
@@ -51,6 +52,9 @@ export function PrintPage({ entityType, recordId, reportId }: PrintPageProps) {
   const [fields, setFields] = useState<EntityField[]>([]);
   const [lists, setLists] = useState<Record<string, ResolvedList>>({});
   const [error, setError] = useState<string | null>(null);
+  const [pageIndex, setPageIndex] = useState(0);
+  const [frameWidth, setFrameWidth] = useState(720);
+  const frameRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let alive = true;
@@ -98,6 +102,41 @@ export function PrintPage({ entityType, recordId, reportId }: PrintPageProps) {
     if (!list) return [];
     return list.items.map((item) => typeof item === 'string' ? item : item.label).filter(Boolean);
   };
+  const plan = useMemo(() => {
+    if (!layout) return null;
+    const size: PaperSize = layout.paper_size === 'letter' ? 'letter' : 'a4';
+    const direction: PageOrientation = layout.orientation === 'landscape' ? 'landscape' : 'portrait';
+    const placed = placedBlocks(layout.blocks);
+    const headers = placed.filter((block) => block.kind === 'header');
+    const footers = placed.filter((block) => block.kind === 'footer');
+    const rows = bodyRows(size, direction, headers.length > 0, footers.length > 0);
+    return {
+      size,
+      direction,
+      headers,
+      footers,
+      mm: paperMm(size, direction),
+      ...paginateBlocks(placed, rows),
+    };
+  }, [layout]);
+
+  useEffect(() => {
+    setPageIndex(0);
+  }, [layout?.id, layout?.paper_size, layout?.orientation]);
+
+  useEffect(() => {
+    const node = frameRef.current;
+    if (!node) return;
+    const measure = () => setFrameWidth(Math.max(node.clientWidth, 280));
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [plan]);
+
+  const pageCount = plan?.pages.length ?? 1;
+  const safeIndex = Math.min(pageIndex, pageCount - 1);
+
   const chosen = (value: unknown) => new Set(
     printPieces(value)
       .flatMap((piece) => piece.type === 'text' ? piece.text.split(',') : [])
@@ -214,28 +253,75 @@ export function PrintPage({ entityType, recordId, reportId }: PrintPageProps) {
         <button type="button" onClick={() => navigate('/records', { type: entityType, selected: recordId })} className="text-xs text-gray-600 hover:text-gray-900">
           Back to record
         </button>
+        {plan && (
+          <div className="flex items-center gap-2 text-xs text-gray-700">
+            <button type="button" disabled={safeIndex === 0} onClick={() => setPageIndex((index) => Math.max(0, index - 1))} className="rounded-md border border-gray-200 p-1 disabled:opacity-40" title="Previous page">
+              <ChevronLeft className="h-3.5 w-3.5" />
+            </button>
+            <span>Page {safeIndex + 1} of {pageCount}</span>
+            <button type="button" disabled={safeIndex >= pageCount - 1} onClick={() => setPageIndex((index) => Math.min(pageCount - 1, index + 1))} className="rounded-md border border-gray-200 p-1 disabled:opacity-40" title="Next page">
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
         <button type="button" onClick={() => window.print()} className="flex items-center gap-1.5 rounded-lg bg-gray-900 px-3 py-1.5 text-xs font-semibold text-white">
           <Printer className="h-3.5 w-3.5" />
           Print
         </button>
       </div>
-      <main className="mx-auto my-6 max-w-[800px] bg-white p-10 shadow-sm print:my-0 print:max-w-none print:shadow-none">
+      <main ref={frameRef} className="mx-auto my-6 w-full max-w-[840px] px-4 print:my-0 print:max-w-none print:px-0">
         {error && <p className="text-sm text-red-700">{error}</p>}
         {!error && !layout && <p className="text-sm text-gray-500">Preparing the page…</p>}
-        {layout && (
-          <div>
-            <p className="mb-4 text-[11px] uppercase tracking-wide text-gray-400">{layout.name}</p>
-            <div className="grid grid-cols-12 gap-x-4 gap-y-3" style={{ gridAutoRows: 'minmax(1.75rem, auto)' }}>
-              {placedBlocks(layout.blocks).map((block) => (
-                <div key={block.id} style={{ gridColumn: `${block.x + 1} / span ${block.w}`, gridRow: `${block.y + 1} / span ${block.h}` }}>
-                  {renderBlock(block)}
+        {layout && plan && plan.pages.map((slice, index) => {
+          const natural = plan.mm.width * (96 / 25.4);
+          const scale = Math.min(1, frameWidth / natural);
+          const slotHeight = plan.mm.height * (96 / 25.4) * scale;
+          return (
+            <div key={index} className={`sheet-slot relative ${index === safeIndex ? 'is-current' : ''}`} style={{ height: slotHeight }}>
+              <article
+                className="sheet absolute left-0 top-0 bg-white shadow-sm print:shadow-none"
+                style={{ width: `${plan.mm.width}mm`, height: `${plan.mm.height}mm`, padding: `${MARGIN_MM}mm`, transform: `scale(${scale})` }}
+              >
+                {plan.headers.map((block) => (
+                  <div key={block.id} className="mb-3">{renderBlock(block)}</div>
+                ))}
+                <div className="grid flex-1 grid-cols-12 content-start gap-x-3" style={{ gridAutoRows: `${ROW_MM}mm` }}>
+                  {slice.blocks.map((block) => (
+                    <div key={block.id} style={{ gridColumn: `${block.x + 1} / span ${block.w}`, gridRow: `${block.y + 1} / span ${block.h}` }}>
+                      {renderBlock(block)}
+                    </div>
+                  ))}
                 </div>
-              ))}
+                <footer className="mt-auto border-t border-gray-800 pt-2">
+                  {plan.footers.map((block) => (
+                    <div key={block.id} className="grid grid-cols-3 gap-2 text-xs">
+                      <p className="whitespace-pre-wrap">{block.left}</p>
+                      <p className="text-center font-semibold">{block.text}</p>
+                      <p className="whitespace-pre-wrap text-right">{block.right}</p>
+                    </div>
+                  ))}
+                  <p className="text-right text-[11px] text-gray-700">{layout.name} · {index + 1} of {plan.pages.length}</p>
+                </footer>
+              </article>
             </div>
-          </div>
-        )}
+          );
+        })}
       </main>
-      <style>{`@media print { .no-print { display: none !important; } body { background: white; } }`}</style>
+      <style>{`
+        .sheet { box-sizing: border-box; display: flex; flex-direction: column; transform-origin: top left; }
+        @media screen {
+          .sheet-slot { display: none; }
+          .sheet-slot.is-current { display: block; }
+        }
+        @media print {
+          .no-print { display: none !important; }
+          body { background: white; }
+          .sheet-slot { display: block !important; position: static !important; height: auto !important; }
+          .sheet { position: static !important; transform: none !important; break-after: page; page-break-after: always; }
+          .sheet-slot:last-child .sheet { break-after: auto; page-break-after: auto; }
+        }
+        @page { size: ${plan ? `${plan.mm.width}mm ${plan.mm.height}mm` : 'A4'}; margin: 0; }
+      `}</style>
     </div>
   );
 }

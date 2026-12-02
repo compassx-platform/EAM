@@ -11,7 +11,9 @@ from backend.models.report import ReportLayout
 
 router = APIRouter(prefix="/reports", tags=["Reports"])
 
-BLOCK_KINDS = {"heading", "text", "field", "row", "section", "header", "choices", "yes_no", "signoff", "table"}
+BLOCK_KINDS = {"heading", "text", "field", "row", "section", "header", "footer", "choices", "yes_no", "signoff", "table"}
+PAPER_SIZES = {"a4", "letter"}
+ORIENTATIONS = {"portrait", "landscape"}
 
 
 class ReportBlockIn(BaseModel):
@@ -29,13 +31,26 @@ class ReportBlockIn(BaseModel):
     columns: Optional[int] = None
     headers: Optional[List[str]] = None
     row_count: Optional[int] = None
+    page_break: Optional[bool] = None
 
 
 class ReportWrite(BaseModel):
     entity_type: str
     name: str = Field(..., min_length=1, max_length=100)
     is_default: bool = False
+    paper_size: str = "a4"
+    orientation: str = "portrait"
     blocks: List[ReportBlockIn] = []
+
+
+def _paper(payload: ReportWrite) -> tuple:
+    size = (payload.paper_size or "a4").strip().lower()
+    direction = (payload.orientation or "portrait").strip().lower()
+    if size not in PAPER_SIZES:
+        raise HTTPException(status_code=400, detail="Paper is A4 or Letter.")
+    if direction not in ORIENTATIONS:
+        raise HTTPException(status_code=400, detail="The page is portrait or landscape.")
+    return size, direction
 
 
 def _entity_key(entity_type: str) -> str:
@@ -81,7 +96,7 @@ def _clean_blocks(db: Session, entity_type: str, blocks: List[ReportBlockIn]) ->
         if kind not in BLOCK_KINDS:
             raise HTTPException(status_code=400, detail=f"Unknown block type '{kind}'.")
         seen.add(block_id)
-        height = {"heading": 1, "section": 1, "header": 3, "text": 2, "choices": 6, "table": 6, "signoff": 4}.get(kind, 2)
+        height = {"heading": 1, "section": 1, "header": 3, "footer": 2, "text": 2, "choices": 6, "table": 6, "signoff": 4}.get(kind, 2)
         x, y, w, h = _geometry(block, cursor, height)
         cursor = max(cursor, y + h)
         item = {"id": block_id, "kind": kind, "x": x, "y": y, "w": w, "h": h}
@@ -90,13 +105,19 @@ def _clean_blocks(db: Session, entity_type: str, blocks: List[ReportBlockIn]) ->
             if not text:
                 raise HTTPException(status_code=400, detail="This block needs words.")
             item["text"] = text
-        elif kind == "header":
+            if kind == "section":
+                item["page_break"] = bool(block.page_break)
+        elif kind in ("header", "footer"):
             text = (block.text or "").strip()
-            if not text:
+            left = (block.left or "").strip()
+            right = (block.right or "").strip()
+            if kind == "header" and not text:
                 raise HTTPException(status_code=400, detail="The document band needs a title.")
+            if kind == "footer" and not (text or left or right):
+                raise HTTPException(status_code=400, detail="The footer needs words.")
             item["text"] = text
-            item["left"] = (block.left or "").strip()
-            item["right"] = (block.right or "").strip()
+            item["left"] = left
+            item["right"] = right
         elif kind in ("field", "choices", "yes_no"):
             name = (block.field_name or "").strip().lower()
             if name not in known:
@@ -180,10 +201,13 @@ def get_report(report_id: str, db: Session = Depends(get_db)):
 @router.post("")
 def create_report(payload: ReportWrite, db: Session = Depends(get_db)):
     entity_type = _require_entity(db, payload.entity_type)
+    paper_size, orientation = _paper(payload)
     row = ReportLayout(
         entity_type=entity_type,
         name=payload.name.strip(),
         is_default=False,
+        paper_size=paper_size,
+        orientation=orientation,
         blocks=_clean_blocks(db, entity_type, payload.blocks),
     )
     db.add(row)
@@ -200,8 +224,11 @@ def update_report(report_id: str, payload: ReportWrite, db: Session = Depends(ge
     if not row:
         raise HTTPException(status_code=404, detail="Print view not found.")
     entity_type = _require_entity(db, payload.entity_type)
+    paper_size, orientation = _paper(payload)
     row.entity_type = entity_type
     row.name = payload.name.strip()
+    row.paper_size = paper_size
+    row.orientation = orientation
     row.blocks = _clean_blocks(db, entity_type, payload.blocks)
     _apply_default(db, entity_type, row, payload.is_default)
     db.commit()

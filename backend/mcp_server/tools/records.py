@@ -19,7 +19,8 @@ from backend.services.command_handler import (
     InvalidTransitionError,
     ConditionFailedError,
 )
-from backend.services.field_validator import FieldValidationError
+from backend.services.field_validator import validate_custom_fields, FieldValidationError
+from backend.models.base import utc_now
 from backend.services.simulator import simulate_transition
 from backend.services.projector import rebuild_entity_from_events
 
@@ -417,5 +418,74 @@ def records_rebuild_cache(entity_type: str, entity_id: str) -> Dict[str, Any]:
             key = _verify_entity_type(db, entity_type)
             rebuilt = rebuild_entity_from_events(db, key, entity_id.strip())
             return {"success": True, "rebuilt": True, "entity": rebuilt}
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+
+
+def records_update(
+    entity_type: str,
+    entity_id: str,
+    custom_fields: Dict[str, Any],
+) -> Dict[str, Any]:
+    """
+    Change field values on a record without moving it to another workflow state.
+
+    Args:
+        entity_type: Slug of the entity type
+        entity_id: Record id
+        custom_fields: Field values to change. Other fields stay as they are.
+    """
+    with get_db_session() as db:
+        try:
+            key = _verify_entity_type(db, entity_type)
+            EntityModel, _ = get_entity_models(key)
+            query = db.query(EntityModel).filter(EntityModel.id == entity_id.strip())
+            if EntityModel == DynamicEntity:
+                query = query.filter(DynamicEntity.entity_type == key)
+            entity = query.first()
+            if not entity:
+                return {"success": False, "error": f"{key} '{entity_id}' not found"}
+            merged = dict(entity.custom_fields or {})
+            merged.update(custom_fields or {})
+            entity.custom_fields = validate_custom_fields(
+                db=db,
+                entity_type=key,
+                custom_fields=merged,
+                is_create=False,
+            )
+            entity.updated_at = utc_now()
+            db.commit()
+            db.refresh(entity)
+            return {"success": True, "id": entity.id, "record": entity.to_dict()}
+        except FieldValidationError as exc:
+            return {"success": False, "error": exc.message, "field_name": exc.field_name}
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+
+
+def records_delete(entity_type: str, entity_id: str) -> Dict[str, Any]:
+    """
+    Delete one record and its event history. Other records of the same entity stay.
+
+    Args:
+        entity_type: Slug of the entity type
+        entity_id: Record id
+    """
+    with get_db_session() as db:
+        try:
+            key = _verify_entity_type(db, entity_type)
+            EntityModel, EventModel = get_entity_models(key)
+            query = db.query(EntityModel).filter(EntityModel.id == entity_id.strip())
+            if EntityModel == DynamicEntity:
+                query = query.filter(DynamicEntity.entity_type == key)
+            entity = query.first()
+            if not entity:
+                return {"success": False, "error": f"{key} '{entity_id}' not found"}
+            db.query(EventModel).filter(EventModel.entity_id == entity.id).delete(synchronize_session=False)
+            db.delete(entity)
+            db.commit()
+            return {"success": True, "deleted_id": entity_id, "entity_type": key}
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
         except Exception as ex:
             return {"success": False, "error": str(ex)}

@@ -34,6 +34,8 @@ from backend.mcp_server.tools.records import (
     records_get_valid_transitions,
     records_simulate_transition,
     records_rebuild_cache,
+    records_update,
+    records_delete,
 )
 from backend.mcp_server.tools.workflow import (
     workflow_list,
@@ -115,6 +117,73 @@ from backend.mcp_server.tools.asset_hierarchy import (
     asset_hierarchy_drilldown,
     hierarchy_drilldown,
 )
+from backend.mcp_server.tools.reports import (
+    reports_list,
+    reports_get,
+    reports_save,
+    reports_rename,
+    reports_delete,
+)
+from backend.mcp_server.tools.master_data import (
+    lists_list,
+    lists_get,
+    lists_save,
+    lists_publish,
+    lists_delete,
+    roles_list,
+    roles_get,
+    roles_create,
+    roles_update,
+    roles_delete,
+    escalations_list,
+    escalations_get,
+    escalations_create,
+    escalations_update,
+    escalations_delete,
+    hazards_list,
+    hazards_create,
+    hazards_update,
+    hazards_delete,
+    safety_plans_list,
+    safety_plans_get,
+    safety_plans_create,
+    safety_plans_update,
+    safety_plans_delete,
+    company_sets_list,
+    company_sets_create,
+    company_sets_update,
+    company_sets_delete,
+    companies_list,
+    companies_create,
+    companies_update,
+    companies_delete,
+    organizations_list,
+    organizations_create,
+    organizations_update,
+    organizations_delete,
+    sites_list,
+    sites_create,
+    sites_update,
+    sites_delete,
+    classifications_list,
+    classifications_create,
+    classifications_update,
+    classifications_delete,
+    failure_nodes_list,
+    failure_nodes_create,
+    failure_codes_update,
+    failure_nodes_delete,
+    failure_codes_delete,
+)
+from backend.mcp_server.tools.bulk import (
+    assets_bulk_create,
+    assets_bulk_update,
+    locations_bulk_create,
+    locations_bulk_update,
+    people_bulk_create,
+    people_bulk_update,
+    records_bulk_create,
+)
 
 SERVER_INSTRUCTIONS = """
 CompassX Enterprise Asset Management (EAM) MCP Server.
@@ -164,6 +233,25 @@ As an AI agent, you can perform actions ON BEHALF OF USERS across core applicati
    - Use `user_set_active_actor` to change the session's default user/actor identity.
    - Or pass `on_behalf_of` directly to any action tool (e.g. `records_create`, `records_transition`).
    - Use `user_list_available_actors` and `user_list_roles` to see who exists and what roles they possess.
+
+9. Print views (tools starting with 'reports_'):
+   - List, open, save, and delete a paged print view for an entity.
+   - Paper is A4 or Letter, portrait or landscape. The header and footer repeat on every page.
+
+10. Bulk load (tools ending with '_bulk_create' or '_bulk_update'):
+   - Load or update many assets, locations, people, or entity records in one call.
+   - A parent location or asset must appear before its children. A failed row does not stop the rest.
+
+11. Records can be edited with records_update and removed with records_delete.
+    A field delete also takes that field off the form. A workflow or condition that
+    still uses the field blocks the delete. To delete only a form, use forms_delete.
+    To rename a print view, use reports_rename with the print view id.
+
+12. Lists, roles, escalations, hazards, safety plans, company sets, companies,
+    organizations, sites, classifications, and failure codes each have list, create,
+    update, and delete tools. A site belongs to an organization. An organization
+    belongs to a company set. A failure class has no parent; a problem sits under a
+    class. Delete children before the parent.
 """
 
 
@@ -183,6 +271,8 @@ def create_mcp_server() -> FastMCP:
     server.add_tool(records_get_valid_transitions)
     server.add_tool(records_simulate_transition)
     server.add_tool(records_rebuild_cache)
+    server.add_tool(records_update)
+    server.add_tool(records_delete)
 
     # 2. Workflow tools
     server.add_tool(workflow_list)
@@ -263,6 +353,38 @@ def create_mcp_server() -> FastMCP:
     server.add_tool(user_get_active_actor)
     server.add_tool(user_list_available_actors)
     server.add_tool(user_list_roles)
+
+    # 9. Print views
+    server.add_tool(reports_list)
+    server.add_tool(reports_get)
+    server.add_tool(reports_save)
+    server.add_tool(reports_rename)
+    server.add_tool(reports_delete)
+
+    # 10. Bulk load and update
+    server.add_tool(assets_bulk_create)
+    server.add_tool(assets_bulk_update)
+    server.add_tool(locations_bulk_create)
+    server.add_tool(locations_bulk_update)
+    server.add_tool(people_bulk_create)
+    server.add_tool(people_bulk_update)
+    server.add_tool(records_bulk_create)
+
+    # 11. Lists, roles, safety, organizations, classifications, failure codes
+    for tool in (
+        lists_list, lists_get, lists_save, lists_publish, lists_delete,
+        roles_list, roles_get, roles_create, roles_update, roles_delete,
+        escalations_list, escalations_get, escalations_create, escalations_update, escalations_delete,
+        hazards_list, hazards_create, hazards_update, hazards_delete,
+        safety_plans_list, safety_plans_get, safety_plans_create, safety_plans_update, safety_plans_delete,
+        company_sets_list, company_sets_create, company_sets_update, company_sets_delete,
+        companies_list, companies_create, companies_update, companies_delete,
+        organizations_list, organizations_create, organizations_update, organizations_delete,
+        sites_list, sites_create, sites_update, sites_delete,
+        classifications_list, classifications_create, classifications_update, classifications_delete,
+        failure_nodes_list, failure_nodes_create, failure_codes_update, failure_nodes_delete, failure_codes_delete,
+    ):
+        server.add_tool(tool)
 
     # Resources
     @server.resource("compassx://system/overview")

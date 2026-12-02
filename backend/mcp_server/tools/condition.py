@@ -19,7 +19,7 @@ ATOM_TYPES_CATALOG = [
     {
         "type": "attribute",
         "name": "Field comparison",
-        "description": "Compare an entity field against a value (equality, ordering, membership, substring, emptiness).",
+        "description": "Compare an entity field against a fixed value or another field on the same record. The other field is {\"field\": \"field_name\"}.",
     },
     {
         "type": "role",
@@ -34,7 +34,7 @@ ATOM_TYPES_CATALOG = [
     {
         "type": "date",
         "name": "Date comparison",
-        "description": "Compares a date field against another date or 'now'.",
+        "description": "Compares a date field against a fixed date, 'now', or another date field stored as {\"field\": \"field_name\"}. Operators are gt, ge, lt, le, and eq.",
     },
     {
         "type": "related",

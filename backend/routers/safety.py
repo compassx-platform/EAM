@@ -406,6 +406,16 @@ def update_safety_plan(safety_plan_id: str, data: SafetyPlanUpdate, db: Session 
     return _decorate(db, plan)
 
 
+@router.delete("/safety-plans/{safety_plan_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_safety_plan(safety_plan_id: str, db: Session = Depends(get_db)):
+    plan = db.query(SafetyPlan).filter(SafetyPlan.safety_plan_id == _up(safety_plan_id)).first()
+    if not plan:
+        raise HTTPException(status_code=404, detail="Safety plan not found.")
+    db.delete(plan)
+    db.commit()
+    return None
+
+
 @router.post("/safety-plans/apply")
 def apply_plan(data: ApplySafetyPlan, db: Session = Depends(get_db)):
     try:

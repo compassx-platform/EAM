@@ -341,7 +341,7 @@ def forms_get_history(entity_type: str) -> Dict[str, Any]:
 
 def forms_delete(entity_type: str) -> Dict[str, Any]:
     """
-    Delete form layout and version history for an entity type.
+    Delete only the form layout and its version history. The entity, its fields, and its records stay.
 
     Args:
         entity_type: Slug of the entity type (e.g. 'workorder')

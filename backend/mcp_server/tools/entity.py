@@ -8,6 +8,7 @@ relationships, select options, delete-blocker safeguards).
 
 import re
 from typing import Dict, Any, Optional, List
+from sqlalchemy.orm.attributes import flag_modified
 from backend.mcp_server.context import get_db_session
 from backend.models.entity_type import EntityTypeDefinition, EntityTypeVersion
 from backend.models.entities import DynamicEntity, DynamicEntityEvent
@@ -239,20 +240,53 @@ def entity_type_create(
         return {"success": True, "entity_type": new_et.to_dict()}
 
 
+def _child_links(children: List[Dict[str, Any]]) -> Dict[str, Any]:
+    cleaned = []
+    for child in children:
+        if not isinstance(child, dict):
+            return {"error": "Each child is an entity type and a link field."}
+        entity_type = str(child.get("entity_type") or "").strip().lower()
+        link_field = str(child.get("link_field") or "").strip().lower()
+        if not entity_type or not link_field:
+            return {"error": "Each child needs an entity type and a link field."}
+        cleaned.append({"entity_type": entity_type, "link_field": link_field})
+    return {"children": cleaned}
+
+
+def _list_columns(columns: List[Dict[str, Any]]) -> Dict[str, Any]:
+    cleaned = []
+    for column in columns:
+        if not isinstance(column, dict):
+            return {"error": "Each list column has a source and a key."}
+        source = str(column.get("source") or "").strip().lower()
+        key = str(column.get("key") or "").strip()
+        if source not in ("builtin", "field") or not key:
+            return {"error": "A list column source is builtin or field, and it needs a key."}
+        cleaned.append({"source": source, "key": key})
+    return {"columns": cleaned}
+
+
 def entity_type_update(
     name: str,
     display_name: Optional[str] = None,
     description: Optional[str] = None,
     icon: Optional[str] = None,
+    children: Optional[List[Dict[str, Any]]] = None,
+    list_columns: Optional[List[Dict[str, Any]]] = None,
+    validation_conditions: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
-    Update metadata (display name, description, icon) for an entity type.
+    Update an entity type: its name, the child records edited on it, the records-list
+    columns, and the checks that must pass before a record is kept.
 
     Args:
         name: Slug of the entity type (e.g. 'workorder')
         display_name: New display name
         description: New description
         icon: New icon identifier
+        children: Child entities shown on the record, each {entity_type, link_field}
+        list_columns: Records-list columns, each {source: builtin|field, key}
+        validation_conditions: Condition ids that must pass before a record is saved
     """
     with get_db_session() as db:
         key = name.strip().lower()
@@ -263,11 +297,32 @@ def entity_type_update(
         new_display = display_name.strip() if display_name is not None and display_name.strip() else et.display_name
         new_desc = description.strip() if description is not None else et.description
         new_icon = icon.strip() if icon is not None else et.icon
+        new_children = et.children or []
+        new_columns = et.list_columns or []
+        new_checks = et.validation_conditions or []
+
+        if children is not None:
+            parsed = _child_links(children)
+            if "error" in parsed:
+                return {"success": False, "error": parsed["error"]}
+            new_children = parsed["children"]
+        if list_columns is not None:
+            parsed = _list_columns(list_columns)
+            if "error" in parsed:
+                return {"success": False, "error": parsed["error"]}
+            new_columns = parsed["columns"]
+        if validation_conditions is not None:
+            if any(not str(item).strip() for item in validation_conditions):
+                return {"success": False, "error": "Each check is a condition id."}
+            new_checks = [str(item).strip() for item in validation_conditions]
 
         has_changed = (
             et.display_name != new_display
             or (et.description or "").strip() != (new_desc or "").strip()
             or (et.icon or "").strip() != (new_icon or "").strip()
+            or (et.children or []) != new_children
+            or (et.list_columns or []) != new_columns
+            or (et.validation_conditions or []) != new_checks
         )
 
         if has_changed:
@@ -277,6 +332,9 @@ def entity_type_update(
             et.display_name = new_display
             et.description = new_desc
             et.icon = new_icon
+            et.children = new_children
+            et.list_columns = new_columns
+            et.validation_conditions = new_checks
 
             db.add(EntityTypeVersion(
                 id=generate_uuid(),
@@ -365,6 +423,7 @@ def entity_field_create(
     select_options: Optional[List[str]] = None,
     option_list_key: Optional[str] = None,
     reference_entity_type: Optional[str] = None,
+    reference_multiple: bool = False,
 ) -> Dict[str, Any]:
     """
     Register a new custom field on an entity type.
@@ -378,6 +437,7 @@ def entity_field_create(
         select_options: List of allowed values if field_type is select
         option_list_key: Central shared list identifier if using shared list
         reference_entity_type: Target entity type if field_type is entity_reference
+        reference_multiple: When true, a reference field stores many records
     """
     with get_db_session() as db:
         key = entity_type.strip().lower()
@@ -409,6 +469,7 @@ def entity_field_create(
             select_options=opts if not option_list_key else None,
             option_list_key=option_list_key.strip().lower() if option_list_key else None,
             reference_entity_type=reference_entity_type.strip().lower() if reference_entity_type else None,
+            reference_multiple=bool(reference_multiple),
         )
         db.add(field)
         db.commit()
@@ -426,6 +487,7 @@ def entity_field_update(
     select_options: Optional[List[str]] = None,
     option_list_key: Optional[str] = None,
     reference_entity_type: Optional[str] = None,
+    reference_multiple: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """
     Update a registered custom field schema.
@@ -439,6 +501,7 @@ def entity_field_update(
         select_options: New select options
         option_list_key: New shared list key
         reference_entity_type: New target entity reference
+        reference_multiple: Whether a reference field stores one record or many
     """
     with get_db_session() as db:
         key = entity_type.strip().lower()
@@ -467,6 +530,8 @@ def entity_field_update(
             field.option_list_key = option_list_key.strip().lower() or None
         if reference_entity_type is not None:
             field.reference_entity_type = reference_entity_type.strip().lower() or None
+        if reference_multiple is not None:
+            field.reference_multiple = bool(reference_multiple)
 
         db.commit()
         db.refresh(field)
@@ -476,10 +541,39 @@ def entity_field_update(
         return {"success": True, "field": d}
 
 
+def _field_item_names(item: Dict[str, Any]) -> set:
+    names = {
+        str(item.get("id") or "").strip().lower(),
+        str(item.get("i") or "").strip().lower(),
+        str(item.get("fieldName") or item.get("field_name") or "").strip().lower(),
+    }
+    i_val = str(item.get("i") or "").strip().lower()
+    if i_val.startswith("field:"):
+        names.add(i_val[6:])
+    return {name for name in names if name}
+
+
+def _detach_field_from_form(db, entity_type: str, field_name: str) -> None:
+    form = db.query(EntityForm).filter(EntityForm.entity_type == entity_type).first()
+    if not form or not form.layout:
+        return
+    kept = []
+    for item in form.layout:
+        if item.get("isHeader") or item.get("isGroup") or item.get("is_header") or item.get("is_group"):
+            kept.append(item)
+            continue
+        if field_name in _field_item_names(item):
+            continue
+        kept.append(item)
+    form.layout = kept
+    flag_modified(form, "layout")
+
+
 def entity_field_delete(entity_type: str, field_name: str) -> Dict[str, Any]:
     """
-    Safely delete a custom field. Blocks deletion if referenced in forms,
-    workflows, or condition rules.
+    Delete a custom field. A form that still shows the field is updated so the
+    field is removed from the layout. A workflow or condition that uses the field
+    still blocks the delete.
 
     Args:
         entity_type: Slug of the entity type
@@ -498,12 +592,15 @@ def entity_field_delete(entity_type: str, field_name: str) -> Dict[str, Any]:
             return {"success": False, "error": f"Field '{fname}' not found on '{key}'"}
 
         blockers = _delete_field_blockers(db, key, fname)
-        if blockers:
+        other = [item for item in blockers if not item.startswith("Form layout item")]
+        if other:
             return {
                 "success": False,
-                "error": f"Cannot delete field '{fname}' — it is referenced by: {', '.join(blockers[:8])}",
-                "blockers": blockers,
+                "error": f"Cannot delete field '{fname}' — it is referenced by: {', '.join(other[:8])}",
+                "blockers": other,
             }
+        if blockers:
+            _detach_field_from_form(db, key, fname)
 
         db.delete(field)
         db.commit()

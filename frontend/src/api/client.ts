@@ -305,12 +305,16 @@ export const api = {
     entity_type: string;
     name: string;
     is_default: boolean;
+    paper_size?: 'a4' | 'letter';
+    orientation?: 'portrait' | 'landscape';
     blocks: ReportBlock[];
   }): Promise<ReportLayout> {
     const body = JSON.stringify({
       entity_type: input.entity_type,
       name: input.name,
       is_default: input.is_default,
+      paper_size: input.paper_size || 'a4',
+      orientation: input.orientation || 'portrait',
       blocks: input.blocks,
     });
     if (input.id) {

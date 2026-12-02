@@ -26,7 +26,7 @@ Agents connect to the MCP server and can execute actions on behalf of specific u
 
 ## 2. Supported Modules & Tool Catalog
 
-The server registers 73 specialized tools across 7 platform modules:
+The server registers 136 specialized tools across the platform modules:
 
 ### 1. Records Module (`records_*`)
 - `records_list`: List records for an entity type with filtering by status, search keywords, and pagination.
@@ -59,7 +59,7 @@ The server registers 73 specialized tools across 7 platform modules:
 - `entity_type_list`: List all registered entity types with live summary metrics (field count, workflow count, form status, record count).
 - `entity_type_get`: Get detailed schema definition and field list.
 - `entity_type_create`: Register a new entity type, create default/custom fields, baseline form layout, and version snapshot.
-- `entity_type_update`: Update display name, description, and icon.
+- `entity_type_update`: Update display name, description, icon, child links, records-list columns, and the checks that must pass before a record is kept.
 - `entity_type_delete`: Safely delete entity type and cleanly cascade cleanup across dynamic records, events, conditions, workflows, forms, and fields.
 - `entity_fields_list`: List custom fields with delete-blocker analysis (identifying references in workflows, forms, conditions).
 - `entity_field_create`: Register a custom field with type validation (`text`, `number`, `date`, `select`, `entity_reference`, etc.).
@@ -107,6 +107,19 @@ The server registers 73 specialized tools across 7 platform modules:
 - `asset_update`: Update asset specifications, operating status, location, or sub-assembly hierarchy with cycle prevention.
 - `asset_delete`: Delete an asset record.
 - `asset_hierarchy_drilldown` / `hierarchy_drilldown`: Retrieve full multi-level nested hierarchy tree across sites (Sites &rarr; Locations &rarr; Installed Assets / Sub-assemblies + Staged Assets).
+
+### 8. Print views (`reports_*`)
+- `reports_list`: List print views, optionally for one entity.
+- `reports_get`: Open one print view, including paper size, orientation, and blocks.
+- `reports_save`: Create or update a print view. A4 or Letter, portrait or landscape. Header and footer blocks repeat on every page. A section can start on a new page.
+- `reports_delete`: Delete a print view.
+
+### 9. Bulk load (`*_bulk_create`, `*_bulk_update`)
+Used for data that is loaded as a set. Each row uses the same fields as the single-record tool. A failed row is reported and the remaining rows still run. At most 200 rows per call.
+- `assets_bulk_create` / `assets_bulk_update`: Equipment. A parent asset must be earlier in the list than its children.
+- `locations_bulk_create` / `locations_bulk_update`: Locations. A parent location must be earlier in the list than its children.
+- `people_bulk_create` / `people_bulk_update`: The person directory.
+- `records_bulk_create`: Many records of one entity, such as work orders.
 
 ---
 

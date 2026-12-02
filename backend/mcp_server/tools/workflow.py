@@ -10,7 +10,7 @@ from typing import Dict, Any, Optional, List
 from backend.mcp_server.context import get_db_session, resolve_effective_actor
 from backend.models.workflow import WorkflowDefinition
 from backend.models.base import generate_uuid, utc_now
-from backend.services.workflow_validator import validate_workflow_definition
+from backend.services.workflow_validator import normalize_workflow_definition, validate_workflow_definition
 
 
 def _next_workflow_version(db, entity_type: str) -> str:
@@ -136,6 +136,8 @@ def workflow_save_draft(
     with get_db_session() as db:
         et = entity_type.strip().lower()
         actor_id, _, _ = resolve_effective_actor(db, on_behalf_of=on_behalf_of)
+        if isinstance(definition, dict):
+            definition = normalize_workflow_definition(definition)
 
         if workflow_id:
             wf = db.query(WorkflowDefinition).filter(WorkflowDefinition.id == workflow_id.strip()).first()

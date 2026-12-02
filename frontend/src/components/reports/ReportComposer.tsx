@@ -4,7 +4,10 @@ import 'react-grid-layout/css/styles.css';
 import 'react-resizable/css/styles.css';
 import { ArrowLeft, GripVertical, Loader2, Trash2 } from 'lucide-react';
 import { api } from '../../api/client';
+import { bodyRows, paginateBlocks, type PageOrientation, type PaperSize } from '../../lib/printPages';
 import type { EntityField, ReportBlock } from '../../types';
+
+const ROW_PITCH = 48;
 
 interface ReportComposerProps {
   reportId: string | null;
@@ -25,6 +28,8 @@ function sizeFor(kind: string): { w: number; h: number } {
       return { w: 12, h: 1 };
     case 'header':
       return { w: 12, h: 3 };
+    case 'footer':
+      return { w: 12, h: 2 };
     case 'choices':
     case 'table':
       return { w: 12, h: 6 };
@@ -36,6 +41,45 @@ function sizeFor(kind: string): { w: number; h: number } {
     default:
       return { w: 12, h: 2 };
   }
+}
+
+function compactBody(blocks: Array<ReportBlock & { x: number; y: number; w: number; h: number }>) {
+  const cuts = blocks
+    .filter((block) => block.kind === 'header' || block.kind === 'footer')
+    .map((block) => ({ start: block.y, end: block.y + block.h }))
+    .sort((a, b) => a.start - b.start);
+  return blocks
+    .filter((block) => block.kind !== 'header' && block.kind !== 'footer')
+    .map((block) => {
+      const shift = cuts.filter((cut) => cut.end <= block.y).reduce((sum, cut) => sum + (cut.end - cut.start), 0);
+      return { ...block, y: block.y - shift };
+    });
+}
+
+function bandLine(block?: ReportBlock): string {
+  if (!block) return '';
+  return [block.left, block.text, block.right].map((part) => (part || '').replace(/\s+/g, ' ').trim()).filter(Boolean).join(' · ');
+}
+
+function ChromeBand({ label, block, onChange, onRemove }: {
+  label: string;
+  block: ReportBlock;
+  onChange: (patch: Partial<ReportBlock>) => void;
+  onRemove: () => void;
+}) {
+  return (
+    <div className="mb-3 rounded-md border border-gray-800 bg-white p-2">
+      <div className="mb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wide text-gray-400">
+        <span>{label} · every page</span>
+        <button type="button" onClick={onRemove} className="text-gray-300 hover:text-red-600" title="Remove"><Trash2 className="h-3.5 w-3.5" /></button>
+      </div>
+      <div className="grid grid-cols-3 gap-1 text-[10px]">
+        <textarea value={block.left || ''} onChange={(e) => onChange({ left: e.target.value })} rows={2} className="resize-none border border-gray-100 p-1" />
+        <input value={block.text || ''} onChange={(e) => onChange({ text: e.target.value })} className="border border-gray-100 text-center text-xs font-semibold" />
+        <textarea value={block.right || ''} onChange={(e) => onChange({ right: e.target.value })} rows={2} className="resize-none border border-gray-100 p-1" />
+      </div>
+    </div>
+  );
 }
 
 function placed(blocks: ReportBlock[]): Array<ReportBlock & { x: number; y: number; w: number; h: number }> {
@@ -54,6 +98,8 @@ function placed(blocks: ReportBlock[]): Array<ReportBlock & { x: number; y: numb
 export function ReportComposer({ reportId, entityType, onBack }: ReportComposerProps) {
   const [name, setName] = useState('Print view');
   const [isDefault, setIsDefault] = useState(false);
+  const [paperSize, setPaperSize] = useState<PaperSize>('a4');
+  const [orientation, setOrientation] = useState<PageOrientation>('portrait');
   const [blocks, setBlocks] = useState<ReportBlock[]>([]);
   const [fields, setFields] = useState<EntityField[]>([]);
   const [boundType, setBoundType] = useState(entityType);
@@ -73,6 +119,8 @@ export function ReportComposer({ reportId, entityType, onBack }: ReportComposerP
           if (!alive) return;
           setName(layout.name);
           setIsDefault(layout.is_default);
+          setPaperSize(layout.paper_size === 'letter' ? 'letter' : 'a4');
+          setOrientation(layout.orientation === 'landscape' ? 'landscape' : 'portrait');
           setBlocks(placed(layout.blocks));
           setBoundType(layout.entity_type);
           setFields(await api.listFields(layout.entity_type));
@@ -108,7 +156,15 @@ export function ReportComposer({ reportId, entityType, onBack }: ReportComposerP
   }, [fields]);
 
   const page = placed(blocks);
-  const gridLayout: Layout = page.map((block) => ({
+  const chromeOf = (kind: 'header' | 'footer') => page.filter((block) => block.kind === kind);
+  const headers = chromeOf('header');
+  const footers = chromeOf('footer');
+  const body = compactBody(page);
+  const pageBreaks = useMemo(() => {
+    const rows = bodyRows(paperSize, orientation, headers.length > 0, footers.length > 0);
+    return paginateBlocks(body, rows).breaks;
+  }, [body, paperSize, orientation, headers.length, footers.length]);
+  const gridLayout: Layout = body.map((block) => ({
     i: block.id,
     x: block.x,
     y: block.y,
@@ -128,6 +184,7 @@ export function ReportComposer({ reportId, entityType, onBack }: ReportComposerP
   };
 
   const addBlock = (block: Omit<ReportBlock, 'id' | 'x' | 'y' | 'w' | 'h'> & { w?: number; h?: number }) => {
+    if ((block.kind === 'header' || block.kind === 'footer') && blocks.some((item) => item.kind === block.kind)) return;
     const w = block.w ?? sizeFor(block.kind).w;
     const h = block.h ?? sizeFor(block.kind).h;
     const spot = nextSpot(w, h);
@@ -152,6 +209,10 @@ export function ReportComposer({ reportId, entityType, onBack }: ReportComposerP
     const raw = (event as DragEvent).dataTransfer?.getData('application/x-report-block') || '';
     if (!raw || !item) return;
     const payload = JSON.parse(raw) as Omit<ReportBlock, 'id' | 'x' | 'y' | 'w' | 'h'>;
+    if (payload.kind === 'header' || payload.kind === 'footer') {
+      addBlock(payload);
+      return;
+    }
     setBlocks((prev) => [
       ...placed(prev),
       { ...payload, id: blockId(), x: item.x, y: item.y, w: item.w, h: item.h },
@@ -167,6 +228,8 @@ export function ReportComposer({ reportId, entityType, onBack }: ReportComposerP
         entity_type: boundType,
         name: name.trim(),
         is_default: isDefault,
+        paper_size: paperSize,
+        orientation,
         blocks: placed(blocks),
       });
       if (!reportId) window.location.hash = `#/reports/${saved.id}`;
@@ -190,7 +253,7 @@ export function ReportComposer({ reportId, entityType, onBack }: ReportComposerP
           </button>
           <div>
             <h1 className="text-sm font-bold text-gray-900">{reportId ? 'Edit print view' : 'New print view'}</h1>
-            <p className="text-[11px] text-gray-500">Drag blocks on the page. Resize a block to set how many columns it uses.</p>
+            <p className="text-[11px] text-gray-500">Drag blocks on the page. The header and the footer show on every page.</p>
           </div>
         </div>
         <button
@@ -214,10 +277,25 @@ export function ReportComposer({ reportId, entityType, onBack }: ReportComposerP
               <input type="checkbox" checked={isDefault} onChange={(e) => setIsDefault(e.target.checked)} />
               Default for this entity
             </label>
+            <label className="block text-[11px] text-gray-500">
+              Paper
+              <select value={paperSize} onChange={(e) => setPaperSize(e.target.value === 'letter' ? 'letter' : 'a4')} className="mt-1 w-full rounded-md border border-gray-300 px-2 py-1.5 text-xs">
+                <option value="a4">A4</option>
+                <option value="letter">Letter</option>
+              </select>
+            </label>
+            <label className="block text-[11px] text-gray-500">
+              Direction
+              <select value={orientation} onChange={(e) => setOrientation(e.target.value === 'landscape' ? 'landscape' : 'portrait')} className="mt-1 w-full rounded-md border border-gray-300 px-2 py-1.5 text-xs">
+                <option value="portrait">Portrait</option>
+                <option value="landscape">Landscape</option>
+              </select>
+            </label>
           </div>
           <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-gray-400">Pieces</p>
           <div className="mb-3 flex flex-wrap gap-2">
             <button type="button" draggable onDragStart={startDrag(JSON.stringify({ kind: 'header', text: 'Document title', left: 'Organization', right: 'Document no.\nRevision' }), 12, 3)} onClick={() => addBlock({ kind: 'header', text: 'Document title', left: 'Organization', right: 'Document no.\nRevision' })} className="rounded-md border border-gray-200 px-2 py-1 text-[11px] text-gray-700">Header</button>
+            <button type="button" draggable onDragStart={startDrag(JSON.stringify({ kind: 'footer', text: 'Printed copy', left: 'Organization', right: '' }), 12, 2)} onClick={() => addBlock({ kind: 'footer', text: 'Printed copy', left: 'Organization', right: '' })} className="rounded-md border border-gray-200 px-2 py-1 text-[11px] text-gray-700">Footer</button>
             <button type="button" draggable onDragStart={startDrag(JSON.stringify({ kind: 'section', text: 'Section' }), 12, 1)} onClick={() => addBlock({ kind: 'section', text: 'Section' })} className="rounded-md border border-gray-200 px-2 py-1 text-[11px] text-gray-700">Section</button>
             <button type="button" draggable onDragStart={startDrag(JSON.stringify({ kind: 'heading', text: 'Heading' }), 12, 1)} onClick={() => addBlock({ kind: 'heading', text: 'Heading' })} className="rounded-md border border-gray-200 px-2 py-1 text-[11px] text-gray-700">Heading</button>
             <button type="button" draggable onDragStart={startDrag(JSON.stringify({ kind: 'text', text: 'Text' }), 12, 2)} onClick={() => addBlock({ kind: 'text', text: 'Text' })} className="rounded-md border border-gray-200 px-2 py-1 text-[11px] text-gray-700">Text</button>
@@ -245,7 +323,17 @@ export function ReportComposer({ reportId, entityType, onBack }: ReportComposerP
           </ul>
         </aside>
         <section className="overflow-auto rounded-xl border border-gray-200 bg-gray-50 p-6">
-          <div ref={canvasRef} className="mx-auto min-h-[640px] max-w-[720px] bg-white p-4 shadow-sm">
+          <div ref={canvasRef} className="relative mx-auto min-h-[640px] max-w-[720px] bg-white p-4 shadow-sm">
+            {headers.map((block) => (
+              <ChromeBand key={block.id} label="Header" block={block} onChange={(patch) => update(block.id, patch)} onRemove={() => setBlocks((prev) => prev.filter((item) => item.id !== block.id))} />
+            ))}
+            <div className="relative">
+            {pageBreaks.map((row, index) => (
+              <div key={row} className="pointer-events-none absolute left-0 right-0 z-10" style={{ top: row * ROW_PITCH }}>
+                <div className="border-t border-dashed border-gray-400" />
+                <p className="truncate bg-white/90 px-1 text-[10px] text-gray-500">Page {index + 2} · {bandLine(headers[0]) || 'Header'} · {bandLine(footers[0]) || 'Footer'}</p>
+              </div>
+            ))}
             <GridLayout
               width={canvasWidth - 32}
               layout={gridLayout}
@@ -260,7 +348,7 @@ export function ReportComposer({ reportId, entityType, onBack }: ReportComposerP
               onDropDragOver={() => dropSize.current}
               className="min-h-[600px]"
             >
-              {page.map((block) => (
+              {body.map((block) => (
                 <div key={block.id} className="h-full overflow-hidden rounded-md border border-gray-200 bg-white">
                   <div className="flex items-start gap-1 p-2">
                     <button type="button" className="drag-handle cursor-grab text-gray-300" title="Drag"><GripVertical className="h-3.5 w-3.5" /></button>
@@ -269,7 +357,13 @@ export function ReportComposer({ reportId, entityType, onBack }: ReportComposerP
                         <input value={block.text || ''} onChange={(e) => update(block.id, { text: e.target.value })} className="w-full border-0 text-sm font-semibold text-gray-900 focus:outline-none" />
                       )}
                       {block.kind === 'section' && (
-                        <input value={block.text || ''} onChange={(e) => update(block.id, { text: e.target.value })} className="w-full border-0 bg-gray-50 text-center text-xs font-semibold text-gray-900 focus:outline-none" />
+                        <div>
+                          <input value={block.text || ''} onChange={(e) => update(block.id, { text: e.target.value })} className="w-full border-0 bg-gray-50 text-center text-xs font-semibold text-gray-900 focus:outline-none" />
+                          <label className="mt-1 flex items-center gap-1 text-[10px] text-gray-500">
+                            <input type="checkbox" checked={Boolean(block.page_break)} onChange={(e) => update(block.id, { page_break: e.target.checked })} />
+                            Start on a new page
+                          </label>
+                        </div>
                       )}
                       {block.kind === 'header' && (
                         <div className="grid grid-cols-3 gap-1 text-[10px]">
@@ -313,6 +407,10 @@ export function ReportComposer({ reportId, entityType, onBack }: ReportComposerP
                 </div>
               ))}
             </GridLayout>
+            </div>
+            {footers.map((block) => (
+              <ChromeBand key={block.id} label="Footer" block={block} onChange={(patch) => update(block.id, patch)} onRemove={() => setBlocks((prev) => prev.filter((item) => item.id !== block.id))} />
+            ))}
           </div>
         </section>
       </div>

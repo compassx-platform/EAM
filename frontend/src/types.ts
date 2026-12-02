@@ -561,7 +561,7 @@ export interface EntityForm {
   initial_state?: string | null;
 }
 
-export type ReportBlockKind = 'heading' | 'text' | 'field' | 'row' | 'section' | 'header' | 'choices' | 'yes_no' | 'signoff' | 'table';
+export type ReportBlockKind = 'heading' | 'text' | 'field' | 'row' | 'section' | 'header' | 'footer' | 'choices' | 'yes_no' | 'signoff' | 'table';
 
 export interface ReportBlock {
   id: string;
@@ -578,6 +578,8 @@ export interface ReportBlock {
   columns?: number | null;
   headers?: string[];
   row_count?: number | null;
+  /** A section starts on a fresh page. */
+  page_break?: boolean | null;
 }
 
 export interface ReportLayout {
@@ -585,6 +587,8 @@ export interface ReportLayout {
   entity_type: string;
   name: string;
   is_default: boolean;
+  paper_size?: 'a4' | 'letter';
+  orientation?: 'portrait' | 'landscape';
   blocks: ReportBlock[];
   updated_at?: string | null;
 }

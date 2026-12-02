@@ -9,6 +9,56 @@ class WorkflowValidationError(Exception):
         self.warnings = warnings or []
 
 
+def state_name(state: Any) -> str:
+    """A state may be a name or an object with id, name, or label."""
+    if isinstance(state, dict):
+        raw = state.get("id") or state.get("name") or state.get("label") or ""
+        return str(raw).strip()
+    if state is None:
+        return ""
+    return str(state).strip()
+
+
+def normalize_workflow_definition(definition: Dict[str, Any]) -> Dict[str, Any]:
+    """Store states and transition ends as names so validation can compare them."""
+    if not isinstance(definition, dict):
+        return definition
+    normalized = dict(definition)
+    states = normalized.get("states")
+    if isinstance(states, list):
+        normalized["states"] = [state_name(item) for item in states]
+    terminals = normalized.get("terminal_states")
+    if isinstance(terminals, list):
+        normalized["terminal_states"] = [state_name(item) for item in terminals]
+    transitions = normalized.get("transitions")
+    if isinstance(transitions, list):
+        cleaned = []
+        for item in transitions:
+            if not isinstance(item, dict):
+                cleaned.append(item)
+                continue
+            row = dict(item)
+            if isinstance(row.get("from"), (dict, str)) or row.get("from") is not None:
+                row["from"] = state_name(row.get("from"))
+            if isinstance(row.get("to"), (dict, str)) or row.get("to") is not None:
+                row["to"] = state_name(row.get("to")) if row.get("to") not in (None, "") else row.get("to")
+            cleaned.append(row)
+        normalized["transitions"] = cleaned
+    autos = normalized.get("auto_transitions")
+    if isinstance(autos, list):
+        cleaned_autos = []
+        for item in autos:
+            if not isinstance(item, dict):
+                cleaned_autos.append(item)
+                continue
+            row = dict(item)
+            if row.get("from") is not None:
+                row["from"] = state_name(row.get("from"))
+            cleaned_autos.append(row)
+        normalized["auto_transitions"] = cleaned_autos
+    return normalized
+
+
 def validate_workflow_definition(
     db: Session,
     entity_type: str,
@@ -33,7 +83,8 @@ def validate_workflow_definition(
     if not isinstance(definition, dict):
         return ["Definition must be a JSON object"], []
 
-    states = definition.get("states", [])
+    definition = normalize_workflow_definition(definition)
+    states = [name for name in definition.get("states", []) if name]
     transitions = definition.get("transitions", [])
     auto_transitions = definition.get("auto_transitions", []) or []
     terminal_states = definition.get("terminal_states", []) or []
