@@ -1,4 +1,3 @@
-from datetime import datetime, timezone, timedelta
 from sqlalchemy import Column, String, Boolean, DateTime, Text, Integer, JSON
 from backend.database import Base
 from backend.models.base import generate_uuid, utc_now
@@ -33,11 +32,15 @@ class EscalationDefinition(Base):
     def to_dict(self):
         next_run = None
         if self.status == "ACTIVE":
-            interval = self.check_interval_seconds or 5
-            if self.last_run_at:
-                next_run = (self.last_run_at + timedelta(seconds=interval)).isoformat()
-            else:
-                next_run = utc_now().isoformat()
+            from backend.services.escalation_schedule import next_escalation_run
+
+            upcoming = next_escalation_run(
+                self.schedule_cron,
+                self.check_interval_seconds,
+                self.last_run_at,
+                utc_now(),
+            )
+            next_run = upcoming.isoformat() if upcoming else None
 
         return {
             "id": self.id,

@@ -203,35 +203,143 @@ def escalations_get(escalation_id: str) -> Dict[str, Any]:
         return _call(lambda: get_escalation(escalation_id, db=db))
 
 
+_ESCALATION_FIELDS = """
+Fields the runner uses:
+- schedule_cron: 5-field cron. "* * * * *" runs once a minute. "*/5 * * * *" runs every 5 minutes. The worker polls more often and runs the escalation when this cron is due.
+- check_interval_seconds: minimum seconds between runs. A 1-minute watch uses 60 together with "* * * * *".
+- condition_id: saved condition id. The runner evaluates it and skips the record when it does not pass. Leave it empty when the point fields are enough.
+- condition_sql: stored and returned. The runner does not execute SQL.
+- applies_to: "entity" for a business record, or "task_assignment" for an overdue workflow task.
+- status: ACTIVE or INACTIVE.
+- points: one object per watch. An entity point needs:
+  reference_date_field: record date to watch, such as valid_to.
+  elapsed_hours: hours added to that date. 0 means the moment the date is reached.
+  filter_status: statuses that match, such as ["SUBMITTED", "APPROVED"]. Other statuses are left alone.
+  condition_id: optional extra condition for this point only.
+  actions: list of action objects.
+    TRANSITION_WORKFLOW uses event, such as EXPIRE.
+    CHANGE_STATUS uses target_status.
+    SEND_NOTIFICATION uses title, message, and target_role_id.
+    UPDATE_FIELD uses field_name and field_value.
+    REASSIGN_TASK uses target_role_id, a role id or a person id.
+Example point: {"reference_date_field": "valid_to", "elapsed_hours": 0, "filter_status": ["SUBMITTED", "APPROVED"], "actions": [{"action_type": "TRANSITION_WORKFLOW", "event": "EXPIRE"}]}.
+"""
+
+
+def _blank(value: Any) -> bool:
+    return value is None or value == ""
+
+
+def _lift_escalation_fields(
+    schedule_cron: Optional[str],
+    check_interval_seconds: Optional[int],
+    condition_id: Optional[str],
+    condition_sql: Optional[str],
+    points: Optional[List[Dict[str, Any]]],
+):
+    """Accept schedule and condition values the caller nested inside a point."""
+    for point in points or []:
+        if not isinstance(point, dict):
+            continue
+        if _blank(schedule_cron) and not _blank(point.get("schedule_cron")):
+            schedule_cron = point.get("schedule_cron")
+        if check_interval_seconds is None and point.get("check_interval_seconds") not in (None, ""):
+            check_interval_seconds = point.get("check_interval_seconds")
+        if _blank(condition_id) and not _blank(point.get("condition_id")):
+            condition_id = point.get("condition_id")
+        if _blank(condition_sql) and not _blank(point.get("condition_sql")):
+            condition_sql = point.get("condition_sql")
+    if check_interval_seconds not in (None, ""):
+        check_interval_seconds = int(check_interval_seconds)
+    return schedule_cron, check_interval_seconds, condition_id, condition_sql
+
+
+def _with_condition_notice(result: Dict[str, Any], condition_sql: Optional[str]) -> Dict[str, Any]:
+    if result.get("success") and not _blank(condition_sql):
+        result["notice"] = (
+            "condition_sql is saved on the escalation. The runner does not execute SQL. "
+            "Use condition_id for a saved condition, and put the date, statuses, and action on points."
+        )
+    return result
+
+
 def escalations_create(
     name: str,
     escalation_id: Optional[str] = None,
     description: str = "",
     entity_type: str = "*",
+    status: str = "ACTIVE",
+    applies_to: str = "entity",
+    condition_id: Optional[str] = None,
+    condition_sql: Optional[str] = None,
+    schedule_cron: Optional[str] = None,
+    check_interval_seconds: Optional[int] = None,
     points: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    """Create an escalation watch."""
+    """Create an escalation the background runner will execute."""
     with get_db_session() as db:
+        try:
+            schedule_cron, check_interval_seconds, condition_id, condition_sql = _lift_escalation_fields(
+                schedule_cron, check_interval_seconds, condition_id, condition_sql, points
+            )
+        except (TypeError, ValueError):
+            return {"success": False, "error": "check_interval_seconds must be a whole number of seconds"}
         payload = EscalationCreateInput(
             id=escalation_id,
             name=name,
             description=description,
             entity_type=entity_type,
+            status=status,
+            applies_to=applies_to,
+            condition_id=condition_id,
+            condition_sql=condition_sql,
+            schedule_cron=schedule_cron or "*/5 * * * *",
+            check_interval_seconds=check_interval_seconds if check_interval_seconds is not None else 5,
             points=points or [],
         )
-        return _call(lambda: create_escalation(payload, db=db))
+        result = _call(lambda: create_escalation(payload, db=db))
+        return _with_condition_notice(result, condition_sql)
 
 
 def escalations_update(
     escalation_id: str,
     name: Optional[str] = None,
     description: Optional[str] = None,
+    entity_type: Optional[str] = None,
     status: Optional[str] = None,
+    applies_to: Optional[str] = None,
+    condition_id: Optional[str] = None,
+    condition_sql: Optional[str] = None,
+    schedule_cron: Optional[str] = None,
+    check_interval_seconds: Optional[int] = None,
+    points: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    """Change an escalation's name, description, or status."""
+    """Change any field of an escalation, including its schedule, condition, points, and actions."""
     with get_db_session() as db:
-        payload = EscalationUpdateInput(name=name, description=description, status=status)
-        return _call(lambda: update_escalation(escalation_id, payload, db=db))
+        try:
+            schedule_cron, check_interval_seconds, condition_id, condition_sql = _lift_escalation_fields(
+                schedule_cron, check_interval_seconds, condition_id, condition_sql, points
+            )
+        except (TypeError, ValueError):
+            return {"success": False, "error": "check_interval_seconds must be a whole number of seconds"}
+        payload = EscalationUpdateInput(
+            name=name,
+            description=description,
+            entity_type=entity_type,
+            status=status,
+            applies_to=applies_to,
+            condition_id=condition_id,
+            condition_sql=condition_sql,
+            schedule_cron=schedule_cron,
+            check_interval_seconds=check_interval_seconds,
+            points=points,
+        )
+        result = _call(lambda: update_escalation(escalation_id, payload, db=db))
+        return _with_condition_notice(result, condition_sql)
+
+
+escalations_create.__doc__ = (escalations_create.__doc__ or "") + _ESCALATION_FIELDS
+escalations_update.__doc__ = (escalations_update.__doc__ or "") + _ESCALATION_FIELDS
 
 
 def escalations_delete(escalation_id: str) -> Dict[str, Any]:

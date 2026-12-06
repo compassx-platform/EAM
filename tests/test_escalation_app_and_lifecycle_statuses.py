@@ -171,3 +171,120 @@ def test_entity_lifecycle_statuses_and_workflow_node_mapping(client: TestClient,
     test_db.refresh(entity_rec)
     assert entity_rec.status == "RESOLVED"
     assert entity_rec.workflow_stage == "Mitigated"
+
+
+def test_schedule_waits_for_cron_and_interval():
+    from backend.services.escalation_schedule import cron_matches, escalation_is_due, validate_cron
+
+    sunday_midnight = datetime(2026, 12, 6, 0, 0, tzinfo=timezone.utc)
+    assert cron_matches("* * * * *", sunday_midnight)
+    assert cron_matches("*/5 * * * *", sunday_midnight.replace(minute=10))
+    assert cron_matches("*/5 * * * *", sunday_midnight.replace(minute=11)) is False
+    assert cron_matches("0 0 * * 0", sunday_midnight)
+    with pytest.raises(ValueError):
+        validate_cron("every minute")
+
+    now = datetime(2026, 12, 6, 10, 0, 30, tzinfo=timezone.utc)
+    assert escalation_is_due("* * * * *", 60, now - timedelta(seconds=10), now) is False
+    assert escalation_is_due("* * * * *", 60, now - timedelta(minutes=2), now) is True
+    assert escalation_is_due("*/5 * * * *", 5, now.replace(minute=0, second=10), now.replace(minute=4, second=50)) is False
+    assert escalation_is_due("*/5 * * * *", 5, now.replace(minute=0, second=10), now.replace(minute=5, second=1)) is True
+
+
+def test_runner_skips_an_escalation_until_its_schedule_is_due(client: TestClient, test_db: Session):
+    now = datetime(2026, 12, 6, 10, 0, 30, tzinfo=timezone.utc)
+    early = EscalationDefinition(
+        id="EARLY_WATCH",
+        name="Early watch",
+        entity_type="permit",
+        status="ACTIVE",
+        schedule_cron="* * * * *",
+        check_interval_seconds=60,
+        points=[],
+        last_run_at=now - timedelta(seconds=10),
+    )
+    test_db.add(early)
+    test_db.commit()
+
+    assert run_all_active_escalations(test_db, now) == []
+    test_db.refresh(early)
+    assert early.last_run_status is None
+
+    early.last_run_at = now - timedelta(minutes=2)
+    test_db.commit()
+    run_all_active_escalations(test_db, now)
+    test_db.refresh(early)
+    assert early.last_run_status == "SUCCESS"
+
+
+def test_point_expires_only_matching_records(client: TestClient, test_db: Session):
+    from backend.models.conditions import ConditionDefinition
+    from backend.models.entities import DynamicEntity
+    from backend.models.workflow import WorkflowDefinition
+
+    now = datetime(2026, 12, 6, 12, 0, tzinfo=timezone.utc)
+    past = (now - timedelta(days=5)).isoformat()
+    future = (now + timedelta(days=5)).isoformat()
+    test_db.add(WorkflowDefinition(
+        entity_type="permit",
+        version_label="v1",
+        status="published",
+        definition={
+            "states": ["SUBMITTED", "APPROVED", "WORK_IN_PROGRESS", "EXPIRED"],
+            "terminal_states": ["EXPIRED"],
+            "transitions": [{"from": "APPROVED", "event": "EXPIRE", "to": "EXPIRED"}, {"from": "SUBMITTED", "event": "EXPIRE", "to": "EXPIRED"}],
+        },
+        published_at=now,
+    ))
+    test_db.add(ConditionDefinition(
+        id="high_priority",
+        entity_type="permit",
+        label="High priority",
+        type="structured",
+        definition={"logic": "AND", "rules": [{"type": "attribute", "field": "priority", "operator": "eq", "value": "HIGH"}]},
+        failure_policy="block",
+    ))
+    records = [
+        ("due", "APPROVED", past, "HIGH"),
+        ("future", "SUBMITTED", future, "HIGH"),
+        ("started", "WORK_IN_PROGRESS", past, "HIGH"),
+        ("low", "APPROVED", past, "LOW"),
+    ]
+    for record_id, status, valid_to, priority in records:
+        test_db.add(DynamicEntity(
+            id=record_id,
+            entity_type="permit",
+            status=status,
+            workflow_version="v1",
+            workflow_stage=status,
+            custom_fields={"valid_to": valid_to, "priority": priority},
+        ))
+    test_db.add(EscalationDefinition(
+        id="permit_expiry_test",
+        name="Permit expiry test",
+        entity_type="permit",
+        status="ACTIVE",
+        applies_to="entity",
+        condition_id="high_priority",
+        schedule_cron="* * * * *",
+        check_interval_seconds=60,
+        points=[{
+            "reference_date_field": "valid_to",
+            "elapsed_hours": 0,
+            "filter_status": ["SUBMITTED", "APPROVED"],
+            "actions": [{"action_type": "TRANSITION_WORKFLOW", "event": "EXPIRE"}],
+        }],
+    ))
+    test_db.commit()
+
+    watch = test_db.query(EscalationDefinition).filter(EscalationDefinition.id == "permit_expiry_test").one()
+    execute_single_escalation(test_db, watch, now)
+
+    statuses = {
+        row.id: row.status
+        for row in test_db.query(DynamicEntity).filter(DynamicEntity.entity_type == "permit").all()
+    }
+    assert statuses["due"] == "EXPIRED"
+    assert statuses["future"] == "SUBMITTED"
+    assert statuses["started"] == "WORK_IN_PROGRESS"
+    assert statuses["low"] == "APPROVED"

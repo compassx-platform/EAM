@@ -12,6 +12,7 @@ from backend.services.escalation_engine import (
     execute_single_escalation,
     run_all_active_escalations,
 )
+from backend.services.escalation_schedule import validate_cron
 
 logger = logging.getLogger("escalations_router")
 router = APIRouter(prefix="/escalations", tags=["escalations"])
@@ -53,6 +54,111 @@ class EscalationUpdateInput(BaseModel):
     points: Optional[List[Dict[str, Any]]] = None
 
 
+POINT_FIELD_MESSAGE = (
+    "Each escalation point needs reference_date_field, elapsed_hours, filter_status, and actions. "
+    "reference_date_field is the record date to watch, such as valid_to. "
+    "elapsed_hours is added to that date, and 0 means the moment the date is reached. "
+    "filter_status is the list of statuses that match, such as [\"SUBMITTED\", \"APPROVED\"]. "
+    "actions is a list of objects. "
+    "TRANSITION_WORKFLOW uses event, for example EXPIRE. "
+    "CHANGE_STATUS uses target_status. "
+    "SEND_NOTIFICATION uses title, message, and target_role_id. "
+    "UPDATE_FIELD uses field_name and field_value. "
+    "REASSIGN_TASK uses target_role_id."
+)
+
+
+def _status_list(value: Any) -> List[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [part.strip() for part in value.split(",") if part.strip()]
+    if isinstance(value, list):
+        return [str(part).strip() for part in value if str(part).strip()]
+    raise HTTPException(status_code=400, detail="filter_status must be a list of statuses")
+
+
+def _normalize_action(action: Any) -> Dict[str, Any]:
+    if not isinstance(action, dict):
+        raise HTTPException(status_code=400, detail="Each escalation action must be an object")
+    item = dict(action)
+    if not item.get("event") and item.get("event_type"):
+        item["event"] = item["event_type"]
+    if not item.get("target_status") and item.get("status_value"):
+        item["target_status"] = item["status_value"]
+    return item
+
+
+def prepare_points(points: Optional[List[Dict[str, Any]]], applies_to: str) -> Optional[List[Dict[str, Any]]]:
+    """Store points in the shape the runner and the escalation form read."""
+    if points is None:
+        return None
+    prepared: List[Dict[str, Any]] = []
+    for raw in points:
+        if not isinstance(raw, dict):
+            raise HTTPException(status_code=400, detail="Each escalation point must be an object")
+        item = dict(raw)
+        if not str(item.get("reference_date_field") or "").strip():
+            for alias in ("reference_date", "date_field", "date"):
+                if str(item.get(alias) or "").strip():
+                    item["reference_date_field"] = str(item[alias]).strip()
+                    break
+        if not item.get("filter_status") and item.get("status_filter") is not None:
+            item["filter_status"] = item.get("status_filter")
+        item["filter_status"] = _status_list(item.get("filter_status"))
+        if item.get("elapsed_hours") is None and item.get("offset_minutes") is not None:
+            try:
+                item["elapsed_hours"] = float(item["offset_minutes"]) / 60.0
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail="offset_minutes must be a number") from exc
+        if item.get("elapsed_hours") is None:
+            item["elapsed_hours"] = 0
+        else:
+            try:
+                item["elapsed_hours"] = float(item["elapsed_hours"])
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail="elapsed_hours must be a number of hours") from exc
+        actions = list(item.get("actions") or [])
+        if not actions and (item.get("event") or item.get("event_type") or item.get("action")):
+            event = item.get("event") or item.get("event_type") or "EXPIRE"
+            action_type = item.get("action_type") or "TRANSITION_WORKFLOW"
+            if str(item.get("action") or "").lower() in ("notify", "notification"):
+                action_type = "SEND_NOTIFICATION"
+            actions = [{"action_type": action_type, "event": event}]
+        item["actions"] = [_normalize_action(action) for action in actions]
+        reference = str(item.get("reference_date_field") or "").strip()
+        item["reference_date_field"] = reference
+        for leftover in (
+            "schedule_cron",
+            "check_interval_seconds",
+            "condition_sql",
+            "status_filter",
+            "offset_minutes",
+            "reference_date",
+            "date_field",
+            "date",
+            "event_type",
+            "action",
+            "action_type",
+        ):
+            item.pop(leftover, None)
+        if (applies_to or "entity") != "task_assignment" and not reference:
+            raise HTTPException(status_code=400, detail=POINT_FIELD_MESSAGE)
+        prepared.append(item)
+    return prepared
+
+
+def _check_schedule(schedule_cron: Optional[str], check_interval_seconds: Optional[int]) -> Optional[str]:
+    if check_interval_seconds is not None and int(check_interval_seconds) < 1:
+        raise HTTPException(status_code=400, detail="check_interval_seconds must be at least 1")
+    if schedule_cron is None:
+        return None
+    try:
+        return validate_cron(schedule_cron)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("")
 def list_escalations(
     entity_type: Optional[str] = None,
@@ -81,18 +187,20 @@ def create_escalation(
     if existing:
         raise HTTPException(status_code=400, detail=f"Escalation with ID '{esc_id}' already exists")
 
+    applies_to = payload.applies_to or "entity"
+    schedule_cron = _check_schedule(payload.schedule_cron or "*/5 * * * *", payload.check_interval_seconds)
     rec = EscalationDefinition(
         id=esc_id,
         name=payload.name,
         description=payload.description or "",
         entity_type=payload.entity_type.lower(),
         status=payload.status.upper() if payload.status else "ACTIVE",
-        applies_to=payload.applies_to,
+        applies_to=applies_to,
         condition_id=payload.condition_id,
         condition_sql=payload.condition_sql,
-        schedule_cron=payload.schedule_cron or "*/5 * * * *",
+        schedule_cron=schedule_cron or "*/5 * * * *",
         check_interval_seconds=payload.check_interval_seconds or 5,
-        points=payload.points or [],
+        points=prepare_points(payload.points or [], applies_to) or [],
         is_system=False,
         created_at=utc_now(),
         updated_at=utc_now(),
@@ -155,15 +263,21 @@ def update_escalation(
     if payload.applies_to is not None:
         rec.applies_to = payload.applies_to
     if payload.condition_id is not None:
-        rec.condition_id = payload.condition_id
+        rec.condition_id = payload.condition_id or None
     if payload.condition_sql is not None:
-        rec.condition_sql = payload.condition_sql
-    if payload.schedule_cron is not None:
-        rec.schedule_cron = payload.schedule_cron
+        rec.condition_sql = payload.condition_sql or None
+    if payload.schedule_cron is not None or payload.check_interval_seconds is not None:
+        schedule_cron = _check_schedule(
+            payload.schedule_cron if payload.schedule_cron is not None else rec.schedule_cron,
+            payload.check_interval_seconds if payload.check_interval_seconds is not None else rec.check_interval_seconds,
+        )
+        if payload.schedule_cron is not None:
+            rec.schedule_cron = schedule_cron
     if payload.check_interval_seconds is not None:
         rec.check_interval_seconds = payload.check_interval_seconds
     if payload.points is not None:
-        rec.points = payload.points
+        applies_to = payload.applies_to or rec.applies_to or "entity"
+        rec.points = prepare_points(payload.points, applies_to) or []
 
     rec.updated_at = utc_now()
     db.commit()

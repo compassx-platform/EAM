@@ -2,6 +2,7 @@ import logging
 from datetime import datetime, timezone, timedelta
 from typing import List, Dict, Any, Optional
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 
 from backend.models.base import utc_now, generate_uuid
 from backend.models.escalation import EscalationDefinition, EscalationLog
@@ -10,6 +11,7 @@ from backend.models.workflow import WorkflowDefinition
 from backend.services.command_handler import propose_transition, _load_workflow
 from backend.services.notification_service import dispatch_notification
 from backend.services.escalation_service import check_and_escalate_overdue_tasks
+from backend.services.escalation_schedule import escalation_is_due
 
 logger = logging.getLogger("escalation_engine")
 
@@ -25,6 +27,54 @@ def _normalize_dt(dt: Any) -> Optional[datetime]:
     if isinstance(dt, datetime) and dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
     return dt
+
+
+def _record_context(record: DynamicEntity) -> Dict[str, Any]:
+    ctx = dict(record.custom_fields or {})
+    stage = getattr(record, "workflow_stage", None) or record.status
+    ctx["status"] = record.status
+    ctx["workflow_stage"] = stage
+    ctx["stage"] = stage
+    ctx["_workflow_status"] = stage
+    ctx["id"] = record.id
+    ctx["entity_type"] = record.entity_type
+    return ctx
+
+
+def _condition_allows(
+    db: Session,
+    escalation: EscalationDefinition,
+    record: DynamicEntity,
+    condition_id: Optional[str],
+    now: datetime,
+    missing_logged: set,
+) -> bool:
+    if not condition_id:
+        return True
+    from backend.services.condition_evaluator import evaluate_condition_by_id
+
+    result = evaluate_condition_by_id(
+        db,
+        condition_id,
+        _record_context(record),
+        "system:escalation-engine",
+        "system",
+    )
+    if result.effective_pass:
+        return True
+    if "not found" in (result.reason or "").lower() and condition_id not in missing_logged:
+        missing_logged.add(condition_id)
+        db.add(EscalationLog(
+            escalation_id=escalation.id,
+            entity_type=record.entity_type,
+            entity_id=record.id,
+            action_type="CONDITION",
+            status="SKIPPED",
+            message=result.reason,
+            details={"condition_id": condition_id},
+            execution_time=now,
+        ))
+    return False
 
 
 def execute_single_escalation(db: Session, escalation: EscalationDefinition, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
@@ -68,6 +118,7 @@ def execute_single_escalation(db: Session, escalation: EscalationDefinition, now
 
     entities = query.all()
     wf_cache = {}
+    missing_conditions: set = set()
 
     for p in entities:
         cache_key = f"{p.entity_type}:{p.workflow_version or 'published'}"
@@ -90,11 +141,18 @@ def execute_single_escalation(db: Session, escalation: EscalationDefinition, now
 
         fields = p.custom_fields or {}
         transitions = definition.get("transitions", []) or []
+        if not _condition_allows(db, escalation, p, escalation.condition_id, now, missing_conditions):
+            continue
 
         for pt in points:
             date_field = str(pt.get("reference_date_field") or "").strip()
             filter_status = pt.get("filter_status") or []
             if filter_status and (p.status not in filter_status and stage not in filter_status):
+                continue
+            point_condition = pt.get("condition_id")
+            if point_condition != escalation.condition_id and not _condition_allows(
+                db, escalation, p, point_condition, now, missing_conditions
+            ):
                 continue
             if not date_field:
                 continue
@@ -205,11 +263,114 @@ def execute_single_escalation(db: Session, escalation: EscalationDefinition, now
                             dispatch_notification(
                                 db=db,
                                 recipient_id=role,
-                                title=f"Escalation: {escalation.name}",
+                                title=act.get("title") or f"Escalation: {escalation.name}",
                                 message=msg.replace("{{title}}", fields.get("title", p.id)),
                                 entity_type=p.entity_type,
                                 entity_id=p.id,
                             )
+                            db.add(EscalationLog(
+                                escalation_id=escalation.id,
+                                entity_type=p.entity_type,
+                                entity_id=p.id,
+                                action_type=act_type,
+                                status="SUCCESS",
+                                message=f"Notification sent to {role}",
+                                details={"recipient": role},
+                                execution_time=now,
+                            ))
+                        elif act_type == "UPDATE_FIELD":
+                            field_name = str(act.get("field_name") or "").strip()
+                            if not field_name:
+                                raise ValueError("UPDATE_FIELD needs field_name")
+                            value = act.get("field_value")
+                            if field_name == "status":
+                                p.status = value
+                            elif field_name in ("workflow_stage", "stage"):
+                                p.workflow_stage = value
+                            else:
+                                updated_fields = dict(p.custom_fields or {})
+                                updated_fields[field_name] = value
+                                p.custom_fields = updated_fields
+                                fields = updated_fields
+                                flag_modified(p, "custom_fields")
+                            p.updated_at = now
+                            db.add(EscalationLog(
+                                escalation_id=escalation.id,
+                                entity_type=p.entity_type,
+                                entity_id=p.id,
+                                action_type=act_type,
+                                status="SUCCESS",
+                                message=f"Set {field_name} to {value}",
+                                details={"field_name": field_name, "field_value": value},
+                                execution_time=now,
+                            ))
+                        elif act_type == "REASSIGN_TASK":
+                            target = str(act.get("target_role_id") or act.get("recipient_role") or "").strip()
+                            if not target:
+                                raise ValueError("REASSIGN_TASK needs target_role_id")
+                            from backend.models.person import Person
+                            from backend.models.task_assignment import TaskAssignment
+                            from backend.models.workflow_role import WorkflowRole
+
+                            open_tasks = db.query(TaskAssignment).filter(
+                                TaskAssignment.entity_type == p.entity_type,
+                                TaskAssignment.entity_id == p.id,
+                                TaskAssignment.status.in_(["ASSIGNED", "IN_PROGRESS"]),
+                            ).all()
+                            role = db.query(WorkflowRole).filter(WorkflowRole.id == target).first()
+                            person = None if role else db.query(Person).filter(Person.person_id == target).first()
+                            if not open_tasks:
+                                db.add(EscalationLog(
+                                    escalation_id=escalation.id,
+                                    entity_type=p.entity_type,
+                                    entity_id=p.id,
+                                    action_type=act_type,
+                                    status="SKIPPED",
+                                    message=f"No open task on {p.id} to reassign",
+                                    details={"target_role_id": target},
+                                    execution_time=now,
+                                ))
+                            elif role is None and person is None:
+                                db.add(EscalationLog(
+                                    escalation_id=escalation.id,
+                                    entity_type=p.entity_type,
+                                    entity_id=p.id,
+                                    action_type=act_type,
+                                    status="SKIPPED",
+                                    message=f"No role or person found for '{target}'",
+                                    details={"target_role_id": target},
+                                    execution_time=now,
+                                ))
+                            else:
+                                for task in open_tasks:
+                                    if role is not None:
+                                        task.role_id = role.id
+                                    else:
+                                        task.assigned_person_id = person.person_id
+                                db.add(EscalationLog(
+                                    escalation_id=escalation.id,
+                                    entity_type=p.entity_type,
+                                    entity_id=p.id,
+                                    action_type=act_type,
+                                    status="SUCCESS",
+                                    message=f"Reassigned {len(open_tasks)} task(s) to {target}",
+                                    details={"target_role_id": target, "tasks": len(open_tasks)},
+                                    execution_time=now,
+                                ))
+                        else:
+                            db.add(EscalationLog(
+                                escalation_id=escalation.id,
+                                entity_type=p.entity_type,
+                                entity_id=p.id,
+                                action_type=act_type or "UNKNOWN",
+                                status="SKIPPED",
+                                message=(
+                                    f"Action type '{act_type}' is not supported. "
+                                    "Use TRANSITION_WORKFLOW, CHANGE_STATUS, SEND_NOTIFICATION, UPDATE_FIELD, or REASSIGN_TASK."
+                                ),
+                                details={},
+                                execution_time=now,
+                            ))
                     except Exception as ex:
                         logger.error(f"Error executing escalation '{escalation.id}' on '{p.id}': {str(ex)}")
                         log = EscalationLog(
@@ -234,12 +395,14 @@ def execute_single_escalation(db: Session, escalation: EscalationDefinition, now
     return results
 
 
-def run_all_active_escalations(db: Session) -> List[Dict[str, Any]]:
-    """Runs all active database-defined escalations."""
-    now = utc_now()
+def run_all_active_escalations(db: Session, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
+    """Runs active escalations whose cron and minimum interval are due."""
+    now = now or utc_now()
     active_escalations = db.query(EscalationDefinition).filter(EscalationDefinition.status == "ACTIVE").all()
     all_results = []
     for esc in active_escalations:
+        if not escalation_is_due(esc.schedule_cron, esc.check_interval_seconds, esc.last_run_at, now):
+            continue
         res = execute_single_escalation(db, esc, now)
         all_results.extend(res)
     return all_results

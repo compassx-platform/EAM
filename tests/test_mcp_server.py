@@ -942,3 +942,90 @@ def test_mcp_covers_the_areas_a_user_asks_for():
     assert roles_delete("MCPFIX_ROLE")["success"] is True
     assert lists_delete("mcpfix_list")["success"] is True
     assert entity_type_delete("mcpfix_job")["success"] is True
+
+
+def test_agent_can_set_every_escalation_field():
+    """The escalation tools accept the fields the runner and the form read."""
+    from backend.mcp_server.tools.master_data import (
+        escalations_create,
+        escalations_delete,
+        escalations_get,
+        escalations_update,
+    )
+
+    assert "reference_date_field" in (escalations_create.__doc__ or "")
+    assert "schedule_cron" in (escalations_update.__doc__ or "")
+
+    missing = escalations_create(
+        "Missing date",
+        escalation_id="AGENT_ESC_BAD",
+        entity_type="permit",
+        points=[{"event_type": "EXPIRE", "status_filter": ["APPROVED"]}],
+    )
+    assert missing["success"] is False
+    assert "reference_date_field" in missing["error"]
+
+    created = escalations_create(
+        "Permit auto expiry",
+        escalation_id="AGENT_ESC",
+        description="Expire submitted and approved permits when valid_to has passed",
+        entity_type="permit",
+        status="ACTIVE",
+        applies_to="entity",
+        condition_sql="status IN ('SUBMITTED','APPROVED')",
+        points=[{
+            "reference_date": "valid_to",
+            "offset_minutes": 0,
+            "status_filter": ["SUBMITTED", "APPROVED"],
+            "schedule_cron": "* * * * *",
+            "check_interval_seconds": 60,
+            "event_type": "EXPIRE",
+        }],
+    )
+    assert created["success"] is True, created
+    assert created["schedule_cron"] == "* * * * *"
+    assert created["check_interval_seconds"] == 60
+    assert created["condition_sql"].startswith("status IN")
+    assert "does not execute SQL" in created["notice"]
+    point = created["points"][0]
+    assert point["reference_date_field"] == "valid_to"
+    assert point["elapsed_hours"] == 0
+    assert point["filter_status"] == ["SUBMITTED", "APPROVED"]
+    assert point["actions"] == [{"action_type": "TRANSITION_WORKFLOW", "event": "EXPIRE"}]
+    assert "schedule_cron" not in point
+
+    updated = escalations_update(
+        "AGENT_ESC",
+        schedule_cron="*/15 * * * *",
+        check_interval_seconds=90,
+        condition_id="permit_expiry_eligible",
+        points=[{
+            "reference_date_field": "valid_to",
+            "elapsed_hours": 0,
+            "filter_status": ["APPROVED"],
+            "actions": [
+                {"action_type": "SEND_NOTIFICATION", "title": "Expired", "message": "Permit expired", "target_role_id": "supervisor"},
+                {"action_type": "UPDATE_FIELD", "field_name": "expiry_note", "field_value": "auto"},
+            ],
+        }],
+    )
+    assert updated["success"] is True, updated
+    assert updated["schedule_cron"] == "*/15 * * * *"
+    assert updated["check_interval_seconds"] == 90
+    assert updated["condition_id"] == "permit_expiry_eligible"
+    assert updated["points"][0]["filter_status"] == ["APPROVED"]
+    assert len(updated["points"][0]["actions"]) == 2
+
+    saved = escalations_get("AGENT_ESC")
+    assert saved["schedule_cron"] == "*/15 * * * *"
+    assert escalations_delete("AGENT_ESC")["success"] is True
+
+    rejected = escalations_create(
+        "Bad cron",
+        escalation_id="AGENT_ESC_CRON",
+        entity_type="permit",
+        schedule_cron="every minute",
+        points=[{"reference_date_field": "valid_to", "actions": [{"action_type": "TRANSITION_WORKFLOW", "event": "EXPIRE"}]}],
+    )
+    assert rejected["success"] is False
+    assert "schedule_cron" in rejected["error"]
