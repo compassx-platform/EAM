@@ -22,6 +22,7 @@ import type {
 } from '../../types';
 import {
   applyRegistryLabels,
+  bindFieldChoices,
   FORM_GRID_MARGIN,
   FORM_ROW_HEIGHT,
   minRowsForItem,
@@ -255,7 +256,10 @@ export function FormBuilder({ entityType, onBack, onChanged }: FormBuilderProps)
         const normalized = normalizeFormLayout(formData.layout || [], formData.cols || 12);
         const tuned = resolveFormGrid(formData.row_height, normalized);
         const fieldList = formData.fields || allFields || [];
-        setItems(applyRegistryLabels(tuned.items, fieldList));
+        const withChoices = tuned.items.map((it) =>
+          bindFieldChoices(it, fieldList.find((field) => field.field_name === it.fieldName)),
+        );
+        setItems(applyRegistryLabels(withChoices, fieldList));
         const loadedTabs: FormTab[] =
           formData.tabs && formData.tabs.length > 0
             ? formData.tabs
@@ -274,9 +278,10 @@ export function FormBuilder({ entityType, onBack, onChanged }: FormBuilderProps)
         setPublishedLists(lists.filter((l) => l.status === 'published'));
 
         // Resolve any lists referenced in layout
-        const listKeys = normalized
-          .map((it) => it.optionsList)
-          .filter((k): k is string => Boolean(k));
+        const listKeys = [...new Set([
+          ...withChoices.map((it) => it.optionsList).filter((k): k is string => Boolean(k)),
+          ...fieldList.map((field) => field.option_list_key).filter((k): k is string => Boolean(k)),
+        ])];
         if (listKeys.length > 0) {
           api
             .resolveLists(listKeys)

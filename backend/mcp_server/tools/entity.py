@@ -13,6 +13,13 @@ from backend.mcp_server.context import get_db_session
 from backend.models.entity_type import EntityTypeDefinition, EntityTypeVersion
 from backend.models.entities import DynamicEntity, DynamicEntityEvent
 from backend.models.field_registry import EntityField, FIELD_TYPES
+from backend.services.choice_fields import (
+    CHOICE_REGISTRY,
+    align_layout,
+    clean_options,
+    layout_item_for_field,
+    normalize_registry_type,
+)
 from backend.models.workflow import WorkflowDefinition, GateInstance
 from backend.models.forms import EntityForm
 from backend.models.conditions import ConditionDefinition, ConditionVersion
@@ -148,7 +155,11 @@ def entity_type_create(
         display_name: Human readable label (e.g. 'Incident Report')
         description: Explanatory description
         icon: Lucide icon identifier (default 'Layers')
-        fields: Optional list of field definitions (field_name, field_type, label, required, select_options)
+        fields: Optional list of field definitions. One choice is field_type "select"
+            plus option_list_key of a published list. Many choices is field_type
+            "checkbox_group", or multiple true. Do not paste list items into
+            select_options when option_list_key is set. The form is built from
+            these fields and keeps the list.
     """
     with get_db_session() as db:
         key = _slugify(name)
@@ -173,10 +184,16 @@ def entity_type_create(
             y = 0
             for f in fields:
                 fname = _field_slug(f.get("field_name", ""))
-                ftype = f.get("field_type", "text")
+                multiple = f.get("multiple", f.get("allow_multiple"))
+                if multiple is not None:
+                    multiple = bool(multiple)
+                ftype = normalize_registry_type(f.get("field_type", "text"), multiple)
+                if ftype not in VALID_FIELD_TYPES:
+                    return {"success": False, "error": f"Invalid field_type '{f.get('field_type')}'. Allowed types: {sorted(list(VALID_FIELD_TYPES))}. Use checkbox_group or multiple=true for more than one choice."}
                 flabel = f.get("label") or _humanize(fname)
                 freq = bool(f.get("required"))
-                foptions = [str(o).strip() for o in f.get("select_options", []) if str(o).strip()]
+                list_key = (f.get("option_list_key") or "").strip().lower() or None
+                foptions = [] if list_key else clean_options(f.get("select_options"))
 
                 db.add(EntityField(
                     entity_type=key,
@@ -184,23 +201,22 @@ def entity_type_create(
                     field_type=ftype,
                     label=flabel,
                     required=freq,
-                    select_options=foptions,
-                    option_list_key=f.get("option_list_key"),
+                    select_options=foptions or None,
+                    option_list_key=list_key,
                     reference_entity_type=f.get("reference_entity_type"),
+                    reference_multiple=bool(f.get("reference_multiple")),
                 ))
-                layout_items.append({
-                    "i": f"field:{fname}",
-                    "x": 0,
-                    "y": y,
-                    "w": 6 if ftype not in ("long_text", "table", "checklist") else 12,
-                    "h": 1 if ftype not in ("long_text", "table", "checklist") else 3,
-                    "fieldName": fname,
-                    "fieldType": ftype,
-                    "required": freq,
-                    "label": flabel,
-                    "options": foptions,
-                })
-                y += 1
+                item = layout_item_for_field(
+                    field_name=fname,
+                    field_type=ftype,
+                    label=flabel,
+                    required=freq,
+                    select_options=foptions,
+                    option_list_key=list_key,
+                    y=y,
+                )
+                layout_items.append(item)
+                y += int(item["h"])
 
             db.add(EntityForm(
                 entity_type=key,
@@ -424,27 +440,34 @@ def entity_field_create(
     option_list_key: Optional[str] = None,
     reference_entity_type: Optional[str] = None,
     reference_multiple: bool = False,
+    multiple: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """
     Register a new custom field on an entity type.
 
+    One choice from a published list: field_type "select" and option_list_key.
+    Many choices: field_type "checkbox_group", or multiple=true. select stores
+    one value. multiselect is accepted as checkbox_group.
+
     Args:
         entity_type: Slug of the entity type (e.g. 'workorder')
         field_name: Lowercase identifier (e.g. 'estimated_cost', 'priority')
-        field_type: Data type ('text', 'number', 'date', 'select', 'entity_reference', etc.)
+        field_type: Data type. Use select for one choice, checkbox_group for many.
         label: Human readable label
         required: Whether the field is mandatory
-        select_options: List of allowed values if field_type is select
-        option_list_key: Central shared list identifier if using shared list
+        select_options: Inline choices. Leave empty when option_list_key is set.
+        option_list_key: Published list key. The form uses this list.
         reference_entity_type: Target entity type if field_type is entity_reference
         reference_multiple: When true, a reference field stores many records
+        multiple: When true, a choice field stores many values (checkbox_group)
     """
     with get_db_session() as db:
         key = entity_type.strip().lower()
         fname = _field_slug(field_name)
 
+        field_type = normalize_registry_type(field_type, multiple)
         if field_type not in VALID_FIELD_TYPES:
-            return {"success": False, "error": f"Invalid field_type '{field_type}'. Allowed types: {sorted(list(VALID_FIELD_TYPES))}"}
+            return {"success": False, "error": f"Invalid field_type '{field_type}'. Allowed types: {sorted(list(VALID_FIELD_TYPES))}. Use checkbox_group or multiple=true for more than one choice."}
 
         if fname in RESERVED_FIELD_NAMES:
             return {"success": False, "error": f"Field name '{fname}' is reserved by the platform"}
@@ -458,7 +481,8 @@ def entity_field_create(
             return {"success": False, "error": f"Field '{fname}' already exists for entity type '{key}'"}
 
         lbl = (label or _humanize(fname)).strip()
-        opts = [str(o).strip() for o in (select_options or []) if str(o).strip()]
+        list_key = option_list_key.strip().lower() if option_list_key else None
+        opts = [] if list_key else clean_options(select_options)
 
         field = EntityField(
             entity_type=key,
@@ -466,8 +490,8 @@ def entity_field_create(
             field_type=field_type,
             label=lbl,
             required=bool(required),
-            select_options=opts if not option_list_key else None,
-            option_list_key=option_list_key.strip().lower() if option_list_key else None,
+            select_options=opts or None,
+            option_list_key=list_key,
             reference_entity_type=reference_entity_type.strip().lower() if reference_entity_type else None,
             reference_multiple=bool(reference_multiple),
         )
@@ -476,6 +500,25 @@ def entity_field_create(
         db.refresh(field)
 
         return {"success": True, "field": field.to_dict()}
+
+
+def _sync_choice_form(db, field: EntityField) -> None:
+    """Copy a choice field's list and many-choice widget onto its form item."""
+    if field.field_type not in CHOICE_REGISTRY:
+        return
+    form = db.query(EntityForm).filter(EntityForm.entity_type == field.entity_type).first()
+    if not form or not form.layout:
+        return
+    updated, changed = align_layout(
+        form.layout,
+        field_name=field.field_name,
+        field_type=field.field_type,
+        option_list_key=field.option_list_key,
+        select_options=field.select_options,
+    )
+    if changed:
+        form.layout = updated
+        flag_modified(form, "layout")
 
 
 def entity_field_update(
@@ -488,20 +531,26 @@ def entity_field_update(
     option_list_key: Optional[str] = None,
     reference_entity_type: Optional[str] = None,
     reference_multiple: Optional[bool] = None,
+    multiple: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """
     Update a registered custom field schema.
 
+    To attach a published list, set option_list_key. The form item picks up
+    that list. To allow many choices, set field_type to checkbox_group or
+    multiple=true. select stores one value.
+
     Args:
         entity_type: Slug of the entity type
         field_name: Identifier of the field
-        field_type: New field type
+        field_type: New field type. select is one choice, checkbox_group is many.
         label: New label
         required: New required flag
-        select_options: New select options
-        option_list_key: New shared list key
+        select_options: Inline choices. Ignored when a list key is set.
+        option_list_key: Published list key. Replaces inline choices.
         reference_entity_type: New target entity reference
         reference_multiple: Whether a reference field stores one record or many
+        multiple: When true, a choice field stores many values (checkbox_group)
     """
     with get_db_session() as db:
         key = entity_type.strip().lower()
@@ -515,23 +564,35 @@ def entity_field_update(
         if not field:
             return {"success": False, "error": f"Field '{fname}' not found on '{key}'"}
 
-        if field_type:
-            if field_type not in VALID_FIELD_TYPES:
-                return {"success": False, "error": f"Invalid field_type '{field_type}'"}
-            field.field_type = field_type
+        choice_changed = False
+        if field_type is not None or multiple is not None:
+            next_type = normalize_registry_type(field_type or field.field_type, multiple)
+            if next_type not in VALID_FIELD_TYPES:
+                return {"success": False, "error": f"Invalid field_type '{next_type}'. Use checkbox_group or multiple=true for more than one choice."}
+            field.field_type = next_type
+            choice_changed = True
 
         if label is not None:
             field.label = label.strip() or None
         if required is not None:
             field.required = bool(required)
-        if select_options is not None:
-            field.select_options = [str(o).strip() for o in select_options if str(o).strip()]
         if option_list_key is not None:
             field.option_list_key = option_list_key.strip().lower() or None
+            if field.option_list_key:
+                field.select_options = None
+            choice_changed = True
+        if select_options is not None and not field.option_list_key:
+            field.select_options = clean_options(select_options)
+            choice_changed = True
+        elif select_options is not None:
+            choice_changed = True
         if reference_entity_type is not None:
             field.reference_entity_type = reference_entity_type.strip().lower() or None
         if reference_multiple is not None:
             field.reference_multiple = bool(reference_multiple)
+
+        if choice_changed:
+            _sync_choice_form(db, field)
 
         db.commit()
         db.refresh(field)

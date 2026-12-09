@@ -42,7 +42,7 @@ import { AttachmentCard } from '../forms/AttachmentCard';
 import { SafetyPlanField } from './SafetyPlanField';
 import { pickerType } from '../../lib/fieldWidgets';
 import { FieldAffix, fieldAffixText } from '../forms/FieldAffix';
-import { registryFieldLabel } from '../forms/formUtils';
+import { bindFieldChoices, registryFieldLabel } from '../forms/formUtils';
 import { isItemVisible, isItemReadOnly, isTabVisible, validationMessages, withWorkflowStatus } from '../../lib/conditions';
 import type {
   EntityField,
@@ -511,8 +511,10 @@ export function EntityFormView({
   const resolveItem = (it: EntityFormItem): ResolvedField | null => {
     if (it.isHeader || it.isGroup) return null;
     if (it.fieldType) {
-      const list = it.optionsList ? resolved[it.optionsList] : undefined;
-      let options = it.options || [];
+      const registered = byName.get(it.fieldName || '');
+      const bound = bindFieldChoices(it, registered);
+      const list = bound.optionsList ? resolved[bound.optionsList] : undefined;
+      let options = bound.options || [];
       let checklistItems: ChecklistItem[] | undefined;
       if (list) {
         if (list.kind === 'options') options = list.items as string[];
@@ -529,7 +531,7 @@ export function EntityFormView({
         key: it.i,
         name: it.fieldName || it.i,
         label: registryFieldLabel(it, fields),
-        type: pickerType(it.fieldType, byName.get(it.fieldName || '')?.field_type),
+        type: pickerType(bound.fieldType, registered?.field_type),
         required: Boolean(it.required),
         options,
         checklistItems,

@@ -38,7 +38,7 @@ import type {
 import { DocumentPickerModal } from '../documents';
 import { FieldAffix, fieldAffixText } from './FieldAffix';
 import { AttachmentCard } from './AttachmentCard';
-import { FORM_GRID_MARGIN, registryFieldLabel } from './formUtils';
+import { bindFieldChoices, FORM_GRID_MARGIN, registryFieldLabel } from './formUtils';
 import { api } from '../../api/client';
 import {
   isItemVisible,
@@ -383,7 +383,11 @@ export function FormPreviewModal({
                     const readOnly = isItemReadOnly(it, items, valuesForEvaluation, conditions, tabs);
                     const isHidden = !isItemVisible(it, items, valuesForEvaluation, conditions);
                     const val = values[key];
-                    const resolved = it.optionsList ? resolvedLists[it.optionsList] : null;
+                    const bound = bindFieldChoices(
+                      it,
+                      fields.find((field) => field.field_name === (it.fieldName || it.field_name)),
+                    );
+                    const resolved = bound.optionsList ? resolvedLists[bound.optionsList] : null;
 
                     return (
                       <div key={it.i} className="h-full w-full overflow-visible">
@@ -419,7 +423,7 @@ export function FormPreviewModal({
 
                           <div className="min-w-0">
                             <InteractiveControl
-                              item={it}
+                              item={bound}
                               value={val}
                               readOnly={readOnly}
                               resolved={resolved}

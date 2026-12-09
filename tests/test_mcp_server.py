@@ -1029,3 +1029,75 @@ def test_agent_can_set_every_escalation_field():
     )
     assert rejected["success"] is False
     assert "schedule_cron" in rejected["error"]
+
+
+def test_choice_list_stays_on_the_form_and_many_choices_are_checkboxes():
+    """A published list on the field is the form's list. Many choices are a checkbox group."""
+    created = entity_type_create(
+        name="choice_demo",
+        display_name="Choice demo",
+        fields=[
+            {"field_name": "severity", "field_type": "select", "option_list_key": "permit_severity"},
+            {
+                "field_name": "hazards",
+                "field_type": "select",
+                "select_options": ["Fire", "Height"],
+                "multiple": True,
+            },
+        ],
+    )
+    assert created["success"] is True, created
+
+    form = forms_get("choice_demo")
+    by_name = {item.get("fieldName"): item for item in form["form"]["layout"]}
+    assert by_name["severity"]["fieldType"] == "dropdown"
+    assert by_name["severity"]["optionsList"] == "permit_severity"
+    assert by_name["severity"]["options"] == []
+    assert by_name["hazards"]["fieldType"] == "checkbox_group"
+    assert by_name["hazards"]["options"] == ["Fire", "Height"]
+
+    saved = forms_save(
+        "choice_demo",
+        [
+            {"i": "field:severity", "fieldName": "severity", "fieldType": "select", "x": 0, "y": 0, "w": 6, "h": 1},
+            {"i": "field:hazards", "fieldName": "hazards", "fieldType": "select", "x": 0, "y": 1, "w": 6, "h": 1},
+        ],
+    )
+    assert saved["success"] is True, saved
+    again = {item.get("fieldName"): item for item in saved["form"]["layout"]}
+    assert again["severity"]["fieldType"] == "dropdown"
+    assert again["severity"]["optionsList"] == "permit_severity"
+    assert again["hazards"]["fieldType"] == "checkbox_group"
+    assert again["hazards"]["options"] == ["Fire", "Height"]
+    assert again["hazards"]["h"] == 2
+
+    added = entity_field_create(
+        "choice_demo",
+        "ppe",
+        "multiselect",
+        select_options=["Helmet", "Gloves"],
+    )
+    assert added["success"] is True, added
+    assert added["field"]["field_type"] == "checkbox_group"
+
+    placed = forms_save(
+        "choice_demo",
+        [
+            {"i": "field:severity", "fieldName": "severity", "fieldType": "select", "x": 0, "y": 0, "w": 6, "h": 1},
+            {"i": "field:ppe", "fieldName": "ppe", "fieldType": "select", "x": 0, "y": 1, "w": 6, "h": 1},
+        ],
+    )
+    assert placed["success"] is True, placed
+    ppe = next(item for item in placed["form"]["layout"] if item.get("fieldName") == "ppe")
+    assert ppe["fieldType"] == "checkbox_group"
+    assert ppe["options"] == ["Helmet", "Gloves"]
+
+    updated = entity_field_update("choice_demo", "severity", multiple=True)
+    assert updated["success"] is True, updated
+    assert updated["field"]["field_type"] == "checkbox_group"
+    latest = forms_get("choice_demo")
+    severity = next(item for item in latest["form"]["layout"] if item.get("fieldName") == "severity")
+    assert severity["fieldType"] == "checkbox_group"
+    assert severity["optionsList"] == "permit_severity"
+
+    assert entity_type_delete("choice_demo")["success"] is True

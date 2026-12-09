@@ -1529,7 +1529,7 @@ export function FormInspector({
   // 3. Regular Form Field Inspector
   // -------------------------------------------------------------------------
   const fieldType = selectedItem.fieldType || 'text';
-  const isOptionsType = ['selection', 'checkbox_group', 'dropdown', 'checklist'].includes(
+  const isOptionsType = ['selection', 'checkbox_group', 'dropdown', 'select', 'checklist'].includes(
     fieldType
   );
   const isTableType = fieldType === 'table';

@@ -91,6 +91,55 @@ export function registryFieldLabel(
   return (item.label || '').trim() || name || 'Field';
 }
 
+type ChoiceField = {
+  field_name: string;
+  field_type?: string | null;
+  select_options?: string[] | null;
+  option_list_key?: string | null;
+};
+
+/**
+ * A form item saved as `select` with an empty option list still has to show the
+ * field's published list. Many choices on the field render as a checkbox group.
+ */
+export function bindFieldChoices<T extends {
+  fieldType?: string | null;
+  fieldName?: string | null;
+  options?: string[] | null;
+  optionsList?: string | null;
+  isHeader?: boolean | null;
+  isGroup?: boolean | null;
+}>(item: T, field?: ChoiceField | null): T {
+  if (!field || item.isHeader || item.isGroup) return item;
+  const layoutType = item.fieldType || '';
+  let fieldType = layoutType;
+  if (field.field_type === 'checkbox_group' && ['', 'select', 'dropdown', 'selection'].includes(layoutType)) {
+    fieldType = 'checkbox_group';
+  } else if (layoutType === 'select') {
+    fieldType = field.field_type === 'selection' ? 'selection' : 'dropdown';
+  }
+  const optionsList = item.optionsList || field.option_list_key || null;
+  const own = item.options || [];
+  const options = own.length > 0
+    ? own
+    : (!optionsList && field.select_options && field.select_options.length > 0
+      ? [...field.select_options]
+      : own);
+  if (
+    fieldType === (item.fieldType || '') &&
+    optionsList === (item.optionsList || null) &&
+    options === own
+  ) {
+    return item;
+  }
+  return {
+    ...item,
+    fieldType: (fieldType || item.fieldType) as T['fieldType'],
+    optionsList,
+    options,
+  };
+}
+
 /** Copy current entity labels onto placed fields so a later form save keeps them. */
 export function applyRegistryLabels<T extends {
   label?: string | null;

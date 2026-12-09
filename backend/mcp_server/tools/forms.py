@@ -9,6 +9,12 @@ from typing import Dict, Any, Optional, List
 from backend.mcp_server.context import get_db_session
 from backend.models.forms import EntityForm, FormVersion
 from backend.models.field_registry import EntityField
+from backend.services.choice_fields import (
+    clean_options,
+    registry_type_for_widget,
+    resolve_choice_source,
+    resolve_form_widget,
+)
 from backend.models.workflow import WorkflowDefinition
 from backend.models.base import generate_uuid, utc_now
 from backend.services import list_service
@@ -135,12 +141,15 @@ def forms_save(
     """
     Save or update an entity form layout with automatic version snapshotting.
 
-    Validates grid items, groups, headers, and ensures field items match registered
-    fields for the entity type.
+    A choice field uses fieldType "dropdown" for one choice and "checkbox_group"
+    for many (multiple=true or fieldType "multiselect" also means many). Attach a
+    published list with optionsList set to the list key. If optionsList is omitted
+    and the item has no inline options, the field's option_list_key is copied onto
+    the form. fieldType "select" is stored as dropdown.
 
     Args:
         entity_type: Slug of the entity type (e.g. 'workorder')
-        layout: List of form items (each with i, x, y, w, h, label, fieldName, fieldType, etc.)
+        layout: List of form items (each with i, x, y, w, h, label, fieldName, fieldType, optionsList, multiple)
         cols: Grid columns (default 12)
         row_height: Grid row height in pixels (default 40)
     """
@@ -149,12 +158,15 @@ def forms_save(
         if not et:
             return {"success": False, "error": "entity_type is required"}
 
-        known = {
-            f.field_name for f in db.query(EntityField).filter(EntityField.entity_type == et).all()
+        fields = {
+            f.field_name: f
+            for f in db.query(EntityField).filter(EntityField.entity_type == et).all()
         }
+        known = set(fields)
         used = set()
         seen = set()
         cleaned = []
+        fields_changed = False
 
         for raw_item in layout:
             item = dict(raw_item)
@@ -190,10 +202,8 @@ def forms_save(
                 })
                 continue
 
-            ft = item.get("fieldType") or item.get("field_type")
-            if ft:
-                if ft not in ALLOWED_FIELD_TYPES:
-                    return {"success": False, "error": f"Invalid field_type '{ft}'. Allowed types: {ALLOWED_FIELD_TYPES}"}
+            raw_type = item.get("fieldType") or item.get("field_type")
+            if raw_type:
                 name = (item.get("fieldName") or item.get("field_name") or i).strip()
                 if not name:
                     return {"success": False, "error": f"Field item '{i}' is missing a field name"}
@@ -202,9 +212,29 @@ def forms_save(
                 used.add(name)
                 if name not in known:
                     return {"success": False, "error": f"Field '{name}' is not registered for entity type '{et}'"}
-
-                options = [str(o).strip() for o in item.get("options") or [] if str(o).strip()]
-                options_list = (item.get("options_list") or item.get("optionsList") or "").strip().lower() or None
+                field = fields[name]
+                multiple = item.get("multiple") if "multiple" in item else None
+                if multiple is not None:
+                    multiple = bool(multiple)
+                ft = resolve_form_widget(raw_type, field.field_type, multiple)
+                if ft not in ALLOWED_FIELD_TYPES:
+                    return {"success": False, "error": f"Invalid field_type '{raw_type}'. Allowed types: {ALLOWED_FIELD_TYPES}. Use checkbox_group or multiple=true for more than one choice."}
+                if ft == "checkbox_group" and h < 2:
+                    h = 2
+                upgraded = registry_type_for_widget(ft, field.field_type)
+                if upgraded:
+                    field.field_type = upgraded
+                    fields_changed = True
+                if ft in {"dropdown", "selection", "checkbox_group", "checklist"}:
+                    options, options_list = resolve_choice_source(
+                        item.get("options"),
+                        item.get("options_list") or item.get("optionsList"),
+                        field.select_options,
+                        field.option_list_key,
+                    )
+                else:
+                    options = clean_options(item.get("options"))
+                    options_list = (item.get("options_list") or item.get("optionsList") or "").strip().lower() or None
 
                 cleaned.append({
                     "i": i,
@@ -286,6 +316,7 @@ def forms_save(
                     created_at=utc_now(),
                 )
                 db.add(fv)
+            if has_changed or fields_changed:
                 db.commit()
                 db.refresh(form)
         else:

@@ -8,6 +8,7 @@ from backend.models.field_registry import EntityField
 from backend.models.workflow import WorkflowDefinition
 from backend.models.base import generate_uuid, utc_now
 from backend.services import list_service
+from backend.services.choice_fields import resolve_form_widget
 
 router = APIRouter(prefix="/forms", tags=["Entity Form Builder"])
 
@@ -231,9 +232,11 @@ def create_or_update_form(req: EntityFormRequest, db: Session = Depends(get_db))
     if not et:
         raise HTTPException(status_code=400, detail="entity_type is required")
 
-    known = {
-        f.field_name for f in db.query(EntityField).filter(EntityField.entity_type == et).all()
+    fields_by_name = {
+        f.field_name: f
+        for f in db.query(EntityField).filter(EntityField.entity_type == et).all()
     }
+    known = set(fields_by_name)
     used = set()
 
     cleaned_tabs = []
@@ -292,13 +295,8 @@ def create_or_update_form(req: EntityFormRequest, db: Session = Depends(get_db))
 
         # Generic field item: carries its own inline definition but must bind to a
         # registered entity field (the form only surfaces entity-schema fields).
-        ft = item.fieldType or item.field_type
-        if ft:
-            if ft not in ALLOWED_FIELD_TYPES:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Invalid field_type '{ft}'. Allowed types: {ALLOWED_FIELD_TYPES}"
-                )
+        raw_type = item.fieldType or item.field_type
+        if raw_type:
             name = (item.fieldName or item.field_name or i).strip()
             if not name:
                 raise HTTPException(
@@ -317,12 +315,18 @@ def create_or_update_form(req: EntityFormRequest, db: Session = Depends(get_db))
                     detail=f"Field '{name}' is not registered for entity type '{et}'. Register it via the Entity Designer or POST /api/fields first.",
                 )
 
+            registered = fields_by_name[name]
+            ft = resolve_form_widget(raw_type, registered.field_type, None)
+            if ft not in ALLOWED_FIELD_TYPES:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Invalid field_type '{raw_type}'. Allowed types: {ALLOWED_FIELD_TYPES}"
+                )
             options = []
             for o in item.options or []:
                 s = str(o).strip()
                 if s and s not in options:
                     options.append(s)
-
             options_list = (item.options_list or item.optionsList or "").strip().lower() or None
 
             if ft in LIST_REQUIRED_TYPES:
