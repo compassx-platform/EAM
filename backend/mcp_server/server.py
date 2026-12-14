@@ -52,6 +52,7 @@ from backend.mcp_server.tools.forms import (
     forms_list,
     forms_get,
     forms_save,
+    forms_tab_create,
     forms_get_history,
     forms_delete,
 )
@@ -206,6 +207,9 @@ As an AI agent, you can perform actions ON BEHALF OF USERS across core applicati
 
 3. Forms Module (tools starting with 'forms_'):
    - Query and update visual layout configurations, grid coordinates, and sections.
+   - Add a form tab with forms_tab_create. A tab is a page of the form.
+     Pass the label and the field names that belong on that tab.
+     Call it once per tab. Do not rebuild the layout to add a tab.
    - Configure field controls, shared option lists, and visibility conditions.
    - Inspect workflow stage-to-form bindings.
 
@@ -289,6 +293,7 @@ def create_mcp_server() -> FastMCP:
     server.add_tool(forms_list)
     server.add_tool(forms_get)
     server.add_tool(forms_save)
+    server.add_tool(forms_tab_create)
     server.add_tool(forms_get_history)
     server.add_tool(forms_delete)
 

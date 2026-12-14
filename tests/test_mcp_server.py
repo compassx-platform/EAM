@@ -40,6 +40,7 @@ from backend.mcp_server.tools.forms import (
     forms_list,
     forms_get,
     forms_save,
+    forms_tab_create,
     forms_get_history,
 )
 from backend.mcp_server.tools.entity import (
@@ -158,7 +159,7 @@ def test_mcp_server_registration():
     assert "people_bulk_update" in tool_names
     assert "records_bulk_create" in tool_names
     for name in (
-        "records_update", "records_delete", "reports_rename", "forms_delete",
+        "records_update", "records_delete", "reports_rename", "forms_delete", "forms_tab_create",
         "lists_save", "lists_delete", "roles_create", "roles_delete",
         "escalations_create", "escalations_delete", "hazards_create", "hazards_delete",
         "safety_plans_create", "safety_plans_delete", "company_sets_create", "companies_create",
@@ -1101,3 +1102,72 @@ def test_choice_list_stays_on_the_form_and_many_choices_are_checkboxes():
     assert severity["optionsList"] == "permit_severity"
 
     assert entity_type_delete("choice_demo")["success"] is True
+
+
+def test_forms_tab_create_places_fields_without_rewriting_the_layout():
+    """A tab is added by name. The rest of the layout stays where it is."""
+    created = entity_type_create(
+        name="tab_demo",
+        display_name="Tab demo",
+        fields=[
+            {"field_name": "permit_no", "field_type": "text"},
+            {"field_name": "permit_type", "field_type": "text"},
+            {"field_name": "job_description", "field_type": "text"},
+        ],
+    )
+    assert created["success"] is True, created
+
+    saved = forms_save(
+        "tab_demo",
+        [
+            {"i": "field:permit_no", "fieldName": "permit_no", "fieldType": "text", "label": "Permit No.", "x": 0, "y": 0, "w": 6, "h": 1},
+            {"i": "field:permit_type", "fieldName": "permit_type", "fieldType": "text", "label": "Type of Permit", "x": 6, "y": 0, "w": 6, "h": 1},
+            {"i": "group:job", "isGroup": True, "isHeader": True, "label": "Job", "x": 0, "y": 1, "w": 12, "h": 1},
+            {"i": "field:job_description", "fieldName": "job_description", "fieldType": "text", "label": "Job", "group_id": "group:job", "x": 0, "y": 2, "w": 12, "h": 1},
+        ],
+    )
+    assert saved["success"] is True, saved
+
+    first = forms_tab_create("tab_demo", "A Validity", field_names=["permit_no"])
+    assert first["success"] is True, first
+    assert first["tab"]["id"] == "a_validity"
+    assert first["tab"]["is_default"] is True
+    assert first["placed"] == ["permit_no"]
+
+    second = forms_tab_create("tab_demo", "B Type of Permit", field_names=["permit_type"])
+    assert second["success"] is True, second
+    assert [tab["id"] for tab in second["tabs"]] == ["a_validity", "b_type_of_permit"]
+
+    grouped = forms_tab_create("tab_demo", "C Job Details", field_names=["group:job"])
+    assert grouped["success"] is True, grouped
+    assert set(grouped["placed"]) == {"group:job", "job_description"}
+
+    fetched = forms_get("tab_demo")
+    by_i = {item["i"]: item for item in fetched["form"]["layout"]}
+    assert by_i["field:permit_no"]["tab_id"] == "a_validity"
+    assert by_i["field:permit_type"]["tab_id"] == "b_type_of_permit"
+    assert by_i["field:job_description"]["tab_id"] == "c_job_details"
+    assert len(fetched["form"]["tabs"]) == 3
+
+    again = forms_save(
+        "tab_demo",
+        [
+            {"i": "field:permit_no", "fieldName": "permit_no", "fieldType": "text", "x": 0, "y": 0, "w": 6, "h": 1},
+            {"i": "field:permit_type", "fieldName": "permit_type", "fieldType": "text", "x": 6, "y": 0, "w": 6, "h": 1},
+            {"i": "group:job", "isGroup": True, "isHeader": True, "label": "Job", "x": 0, "y": 1, "w": 12, "h": 1},
+            {"i": "field:job_description", "fieldName": "job_description", "fieldType": "text", "group_id": "group:job", "x": 0, "y": 2, "w": 12, "h": 1},
+        ],
+    )
+    assert again["success"] is True, again
+    kept = {item["i"]: item for item in again["form"]["layout"]}
+    assert kept["field:permit_no"]["tab_id"] == "a_validity"
+    assert again["form"]["tabs"][0]["id"] == "a_validity"
+
+    duplicate = forms_tab_create("tab_demo", "A Validity")
+    assert duplicate["success"] is False
+    missing = forms_tab_create("tab_demo", "D Nature of Work", field_names=["not_a_field"])
+    assert missing["success"] is False
+    absent = forms_tab_create("missing_form", "A Validity")
+    assert absent["success"] is False
+
+    assert entity_type_delete("tab_demo")["success"] is True

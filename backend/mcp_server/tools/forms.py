@@ -6,6 +6,7 @@ sections, groups, field controls, shared option lists, and stage-form visibility
 """
 
 from typing import Dict, Any, Optional, List
+from sqlalchemy.orm.attributes import flag_modified
 from backend.mcp_server.context import get_db_session
 from backend.models.forms import EntityForm, FormVersion
 from backend.models.field_registry import EntityField
@@ -28,6 +29,63 @@ ALLOWED_FIELD_TYPES = [
 ]
 OPTION_REQUIRED_TYPES = ("selection", "checkbox_group", "dropdown", "table")
 LIST_REQUIRED_TYPES = ("checklist",)
+
+
+def _slug_tab_id(value: str) -> str:
+    raw = (value or "").strip().lower()
+    chars = []
+    prev_us = False
+    for ch in raw:
+        if ch.isalnum():
+            chars.append(ch)
+            prev_us = False
+        elif ch in {" ", "-", "_"} and chars and not prev_us:
+            chars.append("_")
+            prev_us = True
+    return "".join(chars).strip("_")[:50]
+
+
+def _kept_tab_id(item: Dict[str, Any], previous: Optional[Dict[str, Any]]) -> Optional[str]:
+    raw = item.get("tab_id")
+    if raw in (None, ""):
+        raw = item.get("tabId")
+    text = str(raw).strip() if raw not in (None, "") else ""
+    if not text and previous:
+        prev = previous.get("tab_id") or previous.get("tabId")
+        text = str(prev).strip() if prev else ""
+    return text or None
+
+
+def _stamp_tab(payload: Dict[str, Any], tab_id: Optional[str]) -> Dict[str, Any]:
+    if tab_id:
+        payload["tab_id"] = tab_id
+        payload["tabId"] = tab_id
+    return payload
+
+
+def _layout_item_names(item: Dict[str, Any]) -> set:
+    names = set()
+    item_id = str(item.get("i") or "").strip()
+    if item_id:
+        names.add(item_id.lower())
+    for key in ("fieldName", "field_name"):
+        name = str(item.get(key) or "").strip()
+        if name:
+            names.add(name.lower())
+            names.add(f"field:{name}".lower())
+    return names
+
+
+def _group_keys(item: Dict[str, Any]) -> set:
+    keys = set()
+    item_id = str(item.get("i") or "").strip()
+    if item_id.startswith("group:"):
+        keys.add(item_id.lower())
+    for key in ("group_id", "groupId"):
+        group_id = str(item.get(key) or "").strip()
+        if group_id:
+            keys.add(group_id.lower())
+    return keys
 
 
 def _published_workflow_states(db, entity_type: str):
@@ -147,6 +205,9 @@ def forms_save(
     and the item has no inline options, the field's option_list_key is copied onto
     the form. fieldType "select" is stored as dropdown.
 
+    A tab is a separate page of the form. Add one with forms_tab_create.
+    This save keeps a field's existing tab when the layout item does not include one.
+
     Args:
         entity_type: Slug of the entity type (e.g. 'workorder')
         layout: List of form items (each with i, x, y, w, h, label, fieldName, fieldType, optionsList, multiple)
@@ -162,6 +223,13 @@ def forms_save(
             f.field_name: f
             for f in db.query(EntityField).filter(EntityField.entity_type == et).all()
         }
+        form = db.query(EntityForm).filter(EntityForm.entity_type == et).first()
+        previous_by_i = {
+            str(existing.get("i")): existing
+            for existing in ((form.layout or []) if form else [])
+            if isinstance(existing, dict) and existing.get("i")
+        }
+        kept_tabs = list(form.tabs or []) if form else []
         known = set(fields)
         used = set()
         seen = set()
@@ -182,9 +250,10 @@ def forms_save(
             group_id = (item.get("group_id") or item.get("groupId") or ("" if not is_grp else i)).strip() or None
             group_title = (item.get("group_title") or item.get("groupTitle") or (item.get("label") if is_grp else "") or "").strip() or None
             vis_cond = item.get("visibility_condition") or item.get("visibilityCondition") or None
+            tab_id = _kept_tab_id(item, previous_by_i.get(i))
 
             if is_hdr or is_grp:
-                cleaned.append({
+                cleaned.append(_stamp_tab({
                     "i": i,
                     "x": max(0, int(item.get("x", 0))),
                     "y": max(0, int(item.get("y", 0))),
@@ -199,7 +268,7 @@ def forms_save(
                     "groupTitle": group_title,
                     "visibility_condition": vis_cond,
                     "visibilityCondition": vis_cond,
-                })
+                }, tab_id))
                 continue
 
             raw_type = item.get("fieldType") or item.get("field_type")
@@ -236,7 +305,7 @@ def forms_save(
                     options = clean_options(item.get("options"))
                     options_list = (item.get("options_list") or item.get("optionsList") or "").strip().lower() or None
 
-                cleaned.append({
+                cleaned.append(_stamp_tab({
                     "i": i,
                     "x": max(0, int(item.get("x", 0))),
                     "y": max(0, int(item.get("y", 0))),
@@ -264,14 +333,14 @@ def forms_save(
                     "inputPrefix": (item.get("inputPrefix") or item.get("input_prefix") or "").strip() or None,
                     "input_suffix": (item.get("inputSuffix") or item.get("input_suffix") or "").strip() or None,
                     "inputSuffix": (item.get("inputSuffix") or item.get("input_suffix") or "").strip() or None,
-                })
+                }, tab_id))
                 continue
 
             # Legacy item: references registered field directly
             if i not in known:
                 return {"success": False, "error": f"Field '{i}' is not registered for entity type '{et}'"}
 
-            cleaned.append({
+            cleaned.append(_stamp_tab({
                 "i": i,
                 "x": max(0, int(item.get("x", 0))),
                 "y": max(0, int(item.get("y", 0))),
@@ -290,9 +359,8 @@ def forms_save(
                 "inputPrefix": (item.get("inputPrefix") or item.get("input_prefix") or "").strip() or None,
                 "input_suffix": (item.get("inputSuffix") or item.get("input_suffix") or "").strip() or None,
                 "inputSuffix": (item.get("inputSuffix") or item.get("input_suffix") or "").strip() or None,
-            })
+            }, tab_id))
 
-        form = db.query(EntityForm).filter(EntityForm.entity_type == et).first()
         if form:
             has_changed = form.layout != cleaned or form.cols != cols or form.row_height != row_height
             if has_changed:
@@ -311,6 +379,7 @@ def forms_save(
                     version_label=f"v{new_version}",
                     layout=cleaned,
                     sections=[],
+                    tabs=kept_tabs,
                     cols=cols,
                     row_height=row_height,
                     created_at=utc_now(),
@@ -336,6 +405,7 @@ def forms_save(
                 version_label="v1",
                 layout=cleaned,
                 sections=[],
+                tabs=[],
                 cols=cols,
                 row_height=row_height,
                 created_at=utc_now(),
@@ -345,6 +415,160 @@ def forms_save(
             db.refresh(form)
 
         return {"success": True, "form": form.to_dict()}
+
+
+def forms_tab_create(
+    entity_type: str,
+    label: str,
+    tab_id: Optional[str] = None,
+    field_names: Optional[List[str]] = None,
+    is_default: bool = False,
+) -> Dict[str, Any]:
+    """
+    Add one tab to an entity form. A tab is a separate page of the form.
+    The form shows a tab strip when it has more than one tab.
+
+    Call this once per tab. Pass the label the person should see, such as
+    "B Type of Permit". Pass field_names to put those fields on this tab.
+    A name may be the field name (permit_no) or the layout item id
+    (field:permit_no or group:A). Naming a group also moves the fields in
+    that group. Fields you do not name stay on the first tab.
+
+    This adds the tab to the saved form. It does not rebuild the layout.
+
+    Args:
+        entity_type: Slug of the entity type (e.g. 'workorder', 'permit')
+        label: Tab title shown to the person
+        tab_id: Optional id. Derived from the label when omitted.
+        field_names: Field names or layout item ids to place on this tab
+        is_default: When true, the form opens on this tab
+    """
+    with get_db_session() as db:
+        et = entity_type.strip().lower()
+        title = (label or "").strip()
+        if not et:
+            return {"success": False, "error": "entity_type is required"}
+        if not title:
+            return {"success": False, "error": "label is required"}
+
+        slug = _slug_tab_id(tab_id or title)
+        if not slug:
+            return {"success": False, "error": "Could not make a tab id from the label"}
+
+        form = db.query(EntityForm).filter(EntityForm.entity_type == et).first()
+        if not form:
+            return {
+                "success": False,
+                "error": f"No form layout found for '{et}'. Save the form before adding a tab.",
+            }
+
+        existing = []
+        for raw in form.tabs or []:
+            if not isinstance(raw, dict):
+                continue
+            existing_id = str(raw.get("id") or "").strip()
+            if not existing_id:
+                continue
+            existing.append({
+                "id": existing_id,
+                "label": str(raw.get("label") or existing_id).strip(),
+                "condition_id": raw.get("condition_id") or None,
+                "visibility_condition": raw.get("visibility_condition") or None,
+                "is_default": bool(raw.get("is_default")),
+            })
+        if any(tab["id"] == slug for tab in existing):
+            return {
+                "success": False,
+                "error": f"Tab '{slug}' already exists on '{et}'. Use a different label or tab_id.",
+            }
+
+        layout = [dict(item) for item in (form.layout or []) if isinstance(item, dict)]
+        requested = []
+        seen_names = set()
+        for raw_name in field_names or []:
+            text = str(raw_name).strip()
+            if text and text.lower() not in seen_names:
+                seen_names.add(text.lower())
+                requested.append(text)
+
+        matched = set()
+        missing = []
+        group_keys = set()
+        for name in requested:
+            needle = name.lower()
+            hits = [idx for idx, item in enumerate(layout) if needle in _layout_item_names(item)]
+            if not hits:
+                missing.append(name)
+                continue
+            for idx in hits:
+                matched.add(idx)
+                group_keys.update(_group_keys(layout[idx]))
+        if missing:
+            return {
+                "success": False,
+                "error": f"These are not on the form for '{et}': {', '.join(missing)}",
+            }
+        if group_keys:
+            for idx, item in enumerate(layout):
+                group_id = str(item.get("group_id") or item.get("groupId") or "").strip().lower()
+                if group_id and group_id in group_keys:
+                    matched.add(idx)
+
+        for idx in matched:
+            layout[idx]["tab_id"] = slug
+            layout[idx]["tabId"] = slug
+
+        make_default = bool(is_default) or not existing
+        if make_default:
+            for tab in existing:
+                tab["is_default"] = False
+        new_tab = {
+            "id": slug,
+            "label": title,
+            "condition_id": None,
+            "visibility_condition": None,
+            "is_default": make_default,
+        }
+        existing.append(new_tab)
+
+        new_version = (form.version_number or 1) + 1
+        form.version_number = new_version
+        form.version_label = f"v{new_version}"
+        form.layout = layout
+        form.tabs = existing
+        form.updated_at = utc_now()
+        flag_modified(form, "layout")
+        flag_modified(form, "tabs")
+
+        placed = []
+        for idx in sorted(matched):
+            item = layout[idx]
+            placed.append(item.get("fieldName") or item.get("field_name") or item.get("i"))
+
+        fv = FormVersion(
+            id=generate_uuid(),
+            entity_type=et,
+            version_number=new_version,
+            version_label=f"v{new_version}",
+            layout=layout,
+            sections=list(form.sections or []),
+            tabs=existing,
+            cols=form.cols,
+            row_height=form.row_height,
+            created_at=utc_now(),
+        )
+        db.add(fv)
+        db.commit()
+        db.refresh(form)
+
+        return {
+            "success": True,
+            "entity_type": et,
+            "version_label": form.version_label,
+            "tab": new_tab,
+            "tabs": existing,
+            "placed": placed,
+        }
 
 
 def forms_get_history(entity_type: str) -> Dict[str, Any]:
