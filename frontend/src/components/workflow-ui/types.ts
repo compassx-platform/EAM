@@ -32,8 +32,14 @@ export interface NodeMeta {
   conditions?: string[];
   description?: string;
   role_id?: string | null;
+  role_ids?: string[] | null;
   task_instructions?: string | null;
   time_limit_hours?: number | null;
+  display_one?: boolean | null;
+  accept_mode?: 'any' | 'all' | null;
+  notify_role_id?: string | null;
+  notify_message?: string | null;
+  task_tab?: string | null;
   action_type?: string | null;
   action_target_field?: string | null;
   action_value?: string | null;
@@ -57,9 +63,15 @@ export type StateNodeData = {
   conditions?: string[];
   description?: string;
   role_id?: string | null;
+  role_ids?: string[] | null;
   role_name?: string | null;
   task_instructions?: string | null;
   time_limit_hours?: number | null;
+  display_one?: boolean | null;
+  accept_mode?: 'any' | 'all' | null;
+  notify_role_id?: string | null;
+  notify_message?: string | null;
+  task_tab?: string | null;
   action_type?: string | null;
   action_target_field?: string | null;
   action_value?: string | null;
@@ -86,6 +98,8 @@ export type EventEdgeData = {
   conditions: string[];
   choices?: WorkflowChoice[];
   on_after?: WorkflowAction[];
+  line_kind?: 'positive' | 'negative' | null;
+  sequence?: number | null;
   isRouterSource?: boolean;
   sourceNodeKind?: NodeKind;
   sourceNodeLabel?: string;
@@ -132,10 +146,7 @@ export function defaultEventForKind(kind: NodeKind | undefined, existingEventCou
   if (isActionKind(kind) || kind === 'wait' || kind === 'interaction' || isSubprocessKind(kind)) return 'NEXT';
   if (kind === 'task') {
     if (existingEventCount === 0) return 'APPROVE';
-    if (existingEventCount === 1) return 'REJECT';
-    if (existingEventCount === 2) return 'REROUTE';
-    if (existingEventCount === 3) return 'RETURN';
-    return `ACTION_${existingEventCount + 1}`;
+    return 'REJECT';
   }
   if (kind === 'manual') {
     return `OPTION ${existingEventCount + 1}`;

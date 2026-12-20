@@ -1171,3 +1171,80 @@ def test_forms_tab_create_places_fields_without_rewriting_the_layout():
     assert absent["success"] is False
 
     assert entity_type_delete("tab_demo")["success"] is True
+
+
+def test_forms_save_creates_real_tabs_from_tab_markers():
+    """A layout that names tabs stores them as tabs, not as headings."""
+    created = entity_type_create(
+        name="tab_save_demo",
+        display_name="Tab save demo",
+        fields=[
+            {"field_name": "permit_no", "field_type": "text"},
+            {"field_name": "permit_type", "field_type": "text"},
+        ],
+    )
+    assert created["success"] is True, created
+
+    saved = forms_save(
+        "tab_save_demo",
+        [
+            {
+                "i": "tab:A",
+                "isTab": True,
+                "isGroup": True,
+                "isHeader": True,
+                "label": "A Validity",
+                "tab_id": "A",
+                "tabId": "A",
+                "x": 0, "y": 0, "w": 12, "h": 1,
+            },
+            {
+                "i": "field:permit_no",
+                "fieldName": "permit_no",
+                "fieldType": "text",
+                "label": "Permit No.",
+                "tab_id": "A",
+                "tabId": "A",
+                "tab_title": "A Validity",
+                "x": 0, "y": 1, "w": 6, "h": 1,
+            },
+            {
+                "i": "tab:B",
+                "isTab": True,
+                "label": "B Type of Permit",
+                "tab_id": "B",
+                "x": 0, "y": 2, "w": 12, "h": 1,
+            },
+            {
+                "i": "field:permit_type",
+                "fieldName": "permit_type",
+                "fieldType": "text",
+                "label": "Type of Permit",
+                "tab_id": "B",
+                "x": 6, "y": 2, "w": 6, "h": 1,
+            },
+        ],
+    )
+    assert saved["success"] is True, saved
+    assert [tab["id"] for tab in saved["form"]["tabs"]] == ["A", "B"]
+    assert [tab["label"] for tab in saved["form"]["tabs"]] == ["A Validity", "B Type of Permit"]
+    assert saved["form"]["tabs"][0]["is_default"] is True
+    by_i = {item["i"]: item for item in saved["form"]["layout"]}
+    assert "tab:A" not in by_i
+    assert "tab:B" not in by_i
+    assert by_i["field:permit_no"]["tab_id"] == "A"
+    assert by_i["field:permit_type"]["tab_id"] == "B"
+
+    kept = forms_save(
+        "tab_save_demo",
+        [
+            {"i": "field:permit_no", "fieldName": "permit_no", "fieldType": "text", "x": 0, "y": 0, "w": 6, "h": 1},
+            {"i": "field:permit_type", "fieldName": "permit_type", "fieldType": "text", "x": 6, "y": 0, "w": 6, "h": 1},
+        ],
+    )
+    assert kept["success"] is True, kept
+    assert [tab["id"] for tab in kept["form"]["tabs"]] == ["A", "B"]
+    kept_by_i = {item["i"]: item for item in kept["form"]["layout"]}
+    assert kept_by_i["field:permit_no"]["tab_id"] == "A"
+
+    assert entity_type_delete("tab_save_demo")["success"] is True

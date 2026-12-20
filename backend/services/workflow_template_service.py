@@ -903,6 +903,15 @@ def import_workflow_bundle(
     db.commit()
 
     # 4. Validate graph definition topology
+    nodes = workflow_data.get("nodes") or []
+    if isinstance(nodes, list):
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            if not node.get("role_id"):
+                mapped = node.get("task_role") or node.get("assigned_role")
+                if mapped:
+                    node["role_id"] = mapped
     errors, warnings = validate_workflow_definition(db, entity_type, workflow_data)
     if errors:
         raise WorkflowValidationError(errors=errors, warnings=warnings)

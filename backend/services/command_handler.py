@@ -50,6 +50,26 @@ class NoConditionSatisfiedError(CommandError):
         )
 
 
+class NotAssigneeError(CommandError):
+    def __init__(self, message: str = "Only the assigned person can complete this task"):
+        super().__init__(code="not_assignee", message=message)
+
+
+def _lock_entity_row(db: Session, EntityModel, entity_id: str):
+    """Serialize workflow commands for one record on SQLite and Postgres."""
+    query = db.query(EntityModel).filter(EntityModel.id == entity_id)
+    bind = db.get_bind()
+    dialect = getattr(getattr(bind, "dialect", None), "name", "")
+    if dialect != "sqlite":
+        return query.with_for_update().first()
+    entity = query.first()
+    if entity is not None:
+        entity.updated_at = utc_now()
+        db.flush()
+        db.refresh(entity)
+    return entity
+
+
 class ConditionFailedError(CommandError):
     def __init__(self, condition_label: str, reason: str, trace: List[Dict[str, Any]]):
         super().__init__(
@@ -330,8 +350,8 @@ def propose_transition(
     """
     EntityModel, EventModel = get_entity_models(entity_type)
 
-    # Step 1: Load <entity> row by entity_id
-    entity = db.query(EntityModel).filter(EntityModel.id == entity_id).first()
+    # Step 1: Load <entity> row by entity_id and serialize commands for this record
+    entity = _lock_entity_row(db, EntityModel, entity_id)
     if not entity:
         raise CommandError("entity_not_found", f"{entity_type} with ID '{entity_id}' not found")
 
@@ -379,6 +399,76 @@ def propose_transition(
 
     if not matching_transition:
         raise InvalidTransitionError(from_state=current_status, event_type=event_type)
+
+    from backend.services.human_workflow import (
+        accept_mode,
+        actor_assignment,
+        actor_can_route_task,
+        claimed_assignments,
+        current_node,
+        infer_line_kind,
+        open_assignments_for_stage,
+        outgoing_transitions,
+        pending_claimed_accepts,
+        positive_event_names,
+        record_assignment_decision,
+        sorted_human_transitions,
+    )
+
+    node = current_node(definition, current_stage, current_status)
+    node_kind = (node or {}).get("kind")
+    outgoing = sorted_human_transitions(
+        outgoing_transitions(definition, current_stage, current_status),
+        node_kind,
+    )
+    matched_index = next(
+        (
+            idx
+            for idx, row in enumerate(outgoing)
+            if (row.get("event") or "").upper() == (matching_transition.get("event") or event_type).upper()
+        ),
+        0,
+    )
+    line_kind = infer_line_kind(matching_transition, matched_index, node_kind)
+    open_assignments = []
+    if node_kind == "task" and actor_type != "system":
+        open_assignments = open_assignments_for_stage(
+            db, entity_type, entity_id, current_stage, current_status
+        )
+        if not actor_can_route_task(db, actor_id, actor_type, open_assignments):
+            raise NotAssigneeError()
+
+        claimed = claimed_assignments(open_assignments)
+        current_assignment = actor_assignment(db, open_assignments, actor_id)
+        positive_events = positive_event_names(outgoing)
+        if accept_mode(node) == "all" and line_kind != "negative" and len(claimed) > 1:
+            if current_assignment is None:
+                raise NotAssigneeError()
+            if not (current_assignment.decision_event or "").strip():
+                memo = None
+                if isinstance(payload, dict):
+                    memo = payload.get("memo")
+                record_assignment_decision(assignment=current_assignment, event_type=matching_transition.get("event") or event_type, memo=memo, actor_id=actor_id)
+                db.flush()
+                db.expire_all()
+                open_assignments = open_assignments_for_stage(
+                    db, entity_type, entity_id, current_stage, current_status
+                )
+            pending = pending_claimed_accepts(open_assignments, positive_events)
+            if pending:
+                if commit:
+                    db.commit()
+                return {
+                    "accepted": True,
+                    "waiting_for_others": True,
+                    "entity_id": entity_id,
+                    "from_state": current_status,
+                    "new_status": current_status,
+                    "workflow_stage": current_stage,
+                    "event_id": current_last_event_id,
+                    "condition_trace": [],
+                    "pending_assignees": len(pending),
+                }
 
     condition_ids = matching_transition.get("conditions", []) or matching_transition.get("gates", []) or []
 
@@ -490,14 +580,24 @@ def propose_transition(
                 event_type=event_type,
             )
 
-        # Complete previous task assignments and create new ones for destination state if task node
+        # Complete previous task assignments and create new ones for destination state if task node.
+        # Assignments are keyed by workflow stage (node name). Lifecycle status mapping can
+        # make status differ from stage, so close tasks for both when they diverge.
         complete_task_assignments_for_state(
             db=db,
             entity_type=entity_type,
             entity_id=entity_id,
-            from_state=current_status,
+            from_state=current_stage,
             actor_id=actor_id,
         )
+        if current_status and current_status != current_stage:
+            complete_task_assignments_for_state(
+                db=db,
+                entity_type=entity_type,
+                entity_id=entity_id,
+                from_state=current_status,
+                actor_id=actor_id,
+            )
         create_task_assignments_for_state(
             db=db,
             entity_type=entity_type,
@@ -506,6 +606,13 @@ def propose_transition(
             definition=definition,
             custom_fields=current_custom_fields,
             workflow_version=workflow_version,
+        )
+        _notify_task_leave(
+            db=db,
+            entity_type=entity_type,
+            entity_id=entity_id,
+            node=node,
+            custom_fields=current_custom_fields,
         )
 
         if commit:
@@ -606,6 +713,53 @@ def _run_post_pipeline(
     return side_effects, settled
 
 
+def _notify_task_leave(
+    db: Session,
+    entity_type: str,
+    entity_id: str,
+    node: Optional[Dict[str, Any]],
+    custom_fields: Dict[str, Any],
+) -> None:
+    if not node or node.get("kind") != "task":
+        return
+    from backend.services.human_workflow import leave_notification_targets
+    from backend.services.role_resolver import resolve_workflow_role
+    from backend.services.notification_service import dispatch_notification
+
+    role_id, message = leave_notification_targets(node)
+    if not role_id:
+        return
+    resolution = resolve_workflow_role(db=db, role_id=role_id, custom_fields=custom_fields)
+    recipients = []
+    seen_recipients = set()
+    for person in resolution.get("resolved_persons") or []:
+        recipient = person.get("person_id") or person.get("primary_email")
+        if recipient:
+            recipients.append(recipient)
+    for email in resolution.get("resolved_emails") or []:
+        recipients.append(email)
+    text = message or f"Record left task '{node.get('name')}'."
+    for recipient in recipients:
+        key = str(recipient).strip().lower()
+        if not key or key in seen_recipients:
+            continue
+        seen_recipients.add(key)
+        try:
+            dispatch_notification(
+                db=db,
+                recipient_id=recipient,
+                title=f"Task completed: {node.get('name')}",
+                message=text,
+                category="task_completed",
+                entity_type=entity_type,
+                entity_id=entity_id,
+                link_url=f"/records/{entity_id}?type={entity_type}",
+                auto_commit=False,
+            )
+        except Exception:
+            pass
+
+
 def _settle_workflow(
     db: Session,
     entity_type: str,
@@ -704,4 +858,74 @@ def _settle_workflow(
                 "error": f"{ex.code}: {ex.message}",
             })
 
+    fired.extend(_settle_display_one(db, entity_type, entity_id, definition, workflow_version))
+    return fired
+
+
+def _settle_display_one(
+    db: Session,
+    entity_type: str,
+    entity_id: str,
+    definition: Dict[str, Any],
+    workflow_version: str,
+) -> List[Dict[str, Any]]:
+    """When Display One is cleared and only one option remains, route automatically."""
+    from backend.services.human_workflow import (
+        current_node,
+        display_one_enabled,
+        permitted_transitions,
+    )
+
+    EntityModel, _ = get_entity_models(entity_type)
+    fired: List[Dict[str, Any]] = []
+    for _ in range(_MAX_SETTLE_DEPTH):
+        entity = db.query(EntityModel).filter(EntityModel.id == entity_id).first()
+        if not entity:
+            break
+        status = entity.status
+        stage = getattr(entity, "workflow_stage", None) or status
+        node = current_node(definition, stage, status)
+        if not node or node.get("kind") != "manual":
+            break
+        if display_one_enabled(node):
+            break
+        permitted = permitted_transitions(
+            db=db,
+            definition=definition,
+            stage=stage,
+            status=status,
+            custom_fields=dict(entity.custom_fields or {}),
+            actor_id=SYSTEM_WORKFLOW_ACTOR,
+            actor_type="system",
+        )
+        if len(permitted) != 1:
+            break
+        event_name = permitted[0].get("event")
+        if not event_name:
+            break
+        try:
+            res = propose_transition(
+                db=db,
+                entity_type=entity_type,
+                entity_id=entity_id,
+                event_type=event_name,
+                actor_id=SYSTEM_WORKFLOW_ACTOR,
+                actor_type="system",
+                payload={"reason": "Display One automatic routing"},
+                run_post_pipeline=False,
+            )
+            fired.append({
+                "success": True,
+                "event": event_name,
+                "from": res.get("from_state"),
+                "to": res.get("new_status"),
+                "event_id": res.get("event_id"),
+            })
+        except CommandError as ex:
+            fired.append({
+                "success": False,
+                "event": event_name,
+                "error": f"{ex.code}: {ex.message}",
+            })
+            break
     return fired

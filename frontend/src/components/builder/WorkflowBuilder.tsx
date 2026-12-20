@@ -16,7 +16,7 @@ import {
   type EdgeChange,
   type Edge,
 } from '@xyflow/react';
-import { MousePointer, History, Calendar, X, Loader2 } from 'lucide-react';
+import { History, Calendar, X, Loader2 } from 'lucide-react';
 import type {
   Workflow,
   WorkflowAction,
@@ -38,7 +38,6 @@ import {
   TemplateImportModal,
   StateNode,
   EventEdge,
-  DashedButton,
 } from '../workflow-ui';
 import {
   autoArrangePositions,
@@ -97,6 +96,9 @@ function BuilderInner({ workflowId, onBack, onListRefresh }: BuilderInnerProps) 
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [notice, setNotice] = useState<StudioNotice | null>(null);
+  const [railCollapsed, setRailCollapsed] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 1440 : false
+  );
 
   const [conditionTypes, setConditionTypes] = useState<ConditionTypeInfo | null>(null);
   const [actionTypes, setActionTypes] = useState<Array<{ type: string; name: string; description: string }>>([]);
@@ -121,6 +123,9 @@ function BuilderInner({ workflowId, onBack, onListRefresh }: BuilderInnerProps) 
   const nodesRef = useRef<WorkflowFlowNode[]>(nodes);
   const edgesRef = useRef<WorkflowFlowEdge[]>(edges);
   const terminalStatesRef = useRef<string[]>(terminalStates);
+  const canvasRef = useRef<HTMLDivElement | null>(null);
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  const railPinnedRef = useRef(false);
   useEffect(() => {
     nodesRef.current = nodes;
   }, [nodes]);
@@ -301,15 +306,44 @@ function BuilderInner({ workflowId, onBack, onListRefresh }: BuilderInnerProps) 
     );
   }, [terminalStates]);
 
-  // Post-mount layout stabilization: trigger fitView once container and handles have mounted
+  const fitCanvas = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || canvas.clientWidth < 40 || canvas.clientHeight < 40) return;
+    fitView({ padding: 0.18, duration: 160, maxZoom: 1 });
+  }, [fitView]);
+
+  const revealSelection = useCallback(() => {
+    fitCanvas();
+  }, [fitCanvas]);
+
+  // Keep the graph inside the visible canvas after load, rail changes, and inspector open/close.
   useEffect(() => {
-    if (nodes.length > 0) {
-      const timer = window.setTimeout(() => {
-        fitView({ padding: 0.2, duration: 150 });
-      }, 60);
-      return () => window.clearTimeout(timer);
-    }
-  }, [id, nodes.length, fitView]);
+    if (loading || nodes.length === 0) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const timer = window.setTimeout(() => revealSelection(), 50);
+    const observer = new ResizeObserver(() => revealSelection());
+    observer.observe(canvas);
+    return () => {
+      window.clearTimeout(timer);
+      observer.disconnect();
+    };
+  }, [loading, id, nodes.length, railCollapsed, selection, revealSelection]);
+
+  useEffect(() => {
+    const shell = shellRef.current;
+    if (!shell) return;
+    const syncRail = () => {
+      if (railPinnedRef.current) return;
+      const inspectorWidth = selection ? 336 : 0;
+      const expandedCanvas = shell.clientWidth - 256 - inspectorWidth;
+      setRailCollapsed(expandedCanvas < 760);
+    };
+    syncRail();
+    const observer = new ResizeObserver(syncRail);
+    observer.observe(shell);
+    return () => observer.disconnect();
+  }, [selection]);
 
   const onNodesChange = useCallback(
     (changes: NodeChange<WorkflowFlowNode>[]) => setNodes((nds) => applyNodeChanges(changes, nds) as WorkflowFlowNode[]),
@@ -334,6 +368,8 @@ function BuilderInner({ workflowId, onBack, onListRefresh }: BuilderInnerProps) 
       conditions: e.data?.conditions ?? [],
       choices: e.data?.choices,
       on_after: e.data?.on_after,
+      line_kind: e.data?.line_kind || null,
+      sequence: e.data?.sequence ?? null,
       isRouterSource: isRouterSource ?? e.data?.isRouterSource,
       sourceNodeKind: sourceNode?.data?.kind ?? e.data?.sourceNodeKind,
       sourceNodeLabel: sourceNode?.data?.label ?? e.data?.sourceNodeLabel,
@@ -393,6 +429,7 @@ function BuilderInner({ workflowId, onBack, onListRefresh }: BuilderInnerProps) 
 
     let defaultEvent = 'EVENT';
     let sourceHandle = connection.sourceHandle;
+    let outgoingCountBeforeConnect = 0;
 
     if (isRouter) {
       if (sourceHandle === 'TRUE' || sourceHandle === 'FALSE') {
@@ -461,6 +498,11 @@ function BuilderInner({ workflowId, onBack, onListRefresh }: BuilderInnerProps) 
       const existingOutgoing = edgesRef.current.filter(
         (e) => e.source === connection.source || e.source === sourceNode?.id || e.source === sourceNode?.data?.label
       );
+      outgoingCountBeforeConnect = existingOutgoing.length;
+      if (sourceNode?.data?.kind === 'task' && existingOutgoing.length >= 2) {
+        flash('err', 'A task node can have only two outgoing lines: one positive and one negative.');
+        return;
+      }
       const usedEvents = new Set(existingOutgoing.map((e) => e.data?.event));
       defaultEvent = defaultEventForKind(sourceNode?.data?.kind, existingOutgoing.length);
       if (usedEvents.has(defaultEvent)) {
@@ -498,6 +540,10 @@ function BuilderInner({ workflowId, onBack, onListRefresh }: BuilderInnerProps) 
           isRouterSource: isRouter,
           sourceNodeKind: sourceNode?.data?.kind,
           sourceNodeLabel: sourceNode?.data?.label,
+          line_kind: sourceNode?.data?.kind === 'task'
+            ? (outgoingCountBeforeConnect === 0 ? 'positive' : 'negative')
+            : 'positive',
+          sequence: sourceNode?.data?.kind === 'manual' ? outgoingCountBeforeConnect + 1 : undefined,
         },
       });
       return addEdge(newEdge, eds) as WorkflowFlowEdge[];
@@ -509,7 +555,7 @@ function BuilderInner({ workflowId, onBack, onListRefresh }: BuilderInnerProps) 
       setSelection({ kind: 'edge', id: edgeId });
     }
     setDirty(true);
-  }, [isValidConnection]);
+  }, [isValidConnection, flash]);
 
   const makeNode = (kind: NodeKind, position: { x: number; y: number }): WorkflowFlowNode => {
     const label = nextStateLabel(nodesRef.current, kind);
@@ -680,6 +726,11 @@ function BuilderInner({ workflowId, onBack, onListRefresh }: BuilderInnerProps) 
       return existing.id;
     }
 
+    if (sourceNode?.data?.kind === 'task' && existingEdges.length >= 2) {
+      flash('err', 'A task node can have only two outgoing lines: one positive and one negative.');
+      return;
+    }
+
     let defaultEvent = defaultEventForKind(sourceNode?.data?.kind, existingEdges.length);
     const usedEvents = new Set(existingEdges.map((e) => e.data?.event));
     if (usedEvents.has(defaultEvent)) {
@@ -713,12 +764,16 @@ function BuilderInner({ workflowId, onBack, onListRefresh }: BuilderInnerProps) 
         isRouterSource: isRouter,
         sourceNodeKind: sourceNode?.data?.kind,
         sourceNodeLabel: sourceNode?.data?.label,
+        line_kind: sourceNode?.data?.kind === 'task'
+          ? (existingEdges.length === 0 ? 'positive' : 'negative')
+          : 'positive',
+        sequence: sourceNode?.data?.kind === 'manual' ? existingEdges.length + 1 : undefined,
       },
     });
     setEdges((eds) => [...eds, newEdge]);
     setDirty(true);
     return id;
-  }, []);
+  }, [flash]);
 
   function handleSetEdgeOnAfter(edgeId: string, on_after: WorkflowAction[]) {
     setEdges((eds) => eds.map((e) => (e.id === edgeId ? { ...e, data: { ...dataOf(e), on_after } } : e)));
@@ -822,8 +877,8 @@ function BuilderInner({ workflowId, onBack, onListRefresh }: BuilderInnerProps) 
       })
     );
     setDirty(true);
-    window.setTimeout(() => fitView({ padding: 0.2 }), 50);
-  }, [nodes, edges, fitView]);
+    window.setTimeout(() => fitCanvas(), 50);
+  }, [nodes, edges, fitCanvas]);
 
   async function handleSave() {
     setSaving(true);
@@ -955,14 +1010,19 @@ function BuilderInner({ workflowId, onBack, onListRefresh }: BuilderInnerProps) 
         }}
       />
 
-      <div className="relative flex flex-1 overflow-hidden">
+      <div ref={shellRef} className="relative flex flex-1 overflow-hidden">
         <LeftRail
           onAdd={handleAddNode}
           onAutoArrange={handleAutoArrange}
           onOpenSettings={() => setSettingsOpen(true)}
+          collapsed={railCollapsed}
+          onToggleCollapsed={() => {
+            railPinnedRef.current = true;
+            setRailCollapsed((value) => !value);
+          }}
         />
 
-        <div className="relative flex-1" onDrop={handleDrop} onDragOver={onDragOver}>
+        <div ref={canvasRef} className="relative min-w-0 flex-1" onDrop={handleDrop} onDragOver={onDragOver}>
           {loading ? (
             <div className="flex h-full items-center justify-center text-gray-400">
               <Loader2 className="h-6 w-6 animate-spin" />
@@ -989,6 +1049,7 @@ function BuilderInner({ workflowId, onBack, onListRefresh }: BuilderInnerProps) 
               nodeTypes={nodeTypes}
               edgeTypes={edgeTypes}
               fitView
+              fitViewOptions={{ padding: 0.18, maxZoom: 1 }}
               minZoom={0.2}
               maxZoom={1.5}
             >
@@ -1011,6 +1072,7 @@ function BuilderInner({ workflowId, onBack, onListRefresh }: BuilderInnerProps) 
         </div>
 
         {/* Right Sidebar Properties Inspector */}
+        {(activeNode || activeEdge) && (
         <div className="w-84 shrink-0 border-l border-gray-200 bg-white overflow-y-auto">
           {activeNode && (
             <NodeInspector
@@ -1043,6 +1105,7 @@ function BuilderInner({ workflowId, onBack, onListRefresh }: BuilderInnerProps) 
               onNodeDataChange={handleNodeDataChange}
               onSetRouterBranch={handleSetRouterBranch}
               onEvent={handleRenameEvent}
+              onEdgeDataChange={handleEdgeDataChange}
               onRemoveConnection={handleDeleteEdge}
               onAddRoute={handleAddRoute}
               onEditCondition={(c) => {
@@ -1086,32 +1149,8 @@ function BuilderInner({ workflowId, onBack, onListRefresh }: BuilderInnerProps) 
             />
           )}
 
-          {!activeNode && !activeEdge && (
-            <div className="flex flex-col items-start gap-3 p-5">
-              <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-gray-400">
-                <MousePointer className="h-3 w-3" /> Nothing selected
-              </p>
-              <p className="text-sm leading-snug text-gray-500">
-                Select a <span className="font-semibold text-gray-700">state</span> or{' '}
-                <span className="font-semibold text-gray-700">connection</span> on the canvas to inspect and configure it here.
-              </p>
-              <div className="flex flex-col items-start gap-1.5 mt-2">
-                <DashedButton onClick={handleAutoArrange}>Auto Arrange canvas</DashedButton>
-                <DashedButton onClick={() => setSettingsOpen(true)}>Workflow settings…</DashedButton>
-                <DashedButton
-                  onClick={() => {
-                    setTargetEdgeId(null);
-                    setTargetNodeId(null);
-                    setEditingCondition(null);
-                    setConditionModalOpen(true);
-                  }}
-                >
-                  New condition…
-                </DashedButton>
-              </div>
-            </div>
-          )}
         </div>
+        )}
       </div>
 
       {conditionModalOpen && (

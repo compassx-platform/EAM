@@ -104,9 +104,17 @@ export function definitionToFlow(def: WorkflowDefinition): { nodes: WorkflowFlow
         condition_id: condId,
         conditions: conds,
         description: meta?.description,
-        role_id: meta?.role_id || null,
+        role_id: meta?.role_id || (meta as { task_role?: string } | undefined)?.task_role || null,
+        role_ids: (meta?.role_ids && meta.role_ids.length > 0)
+          ? meta.role_ids
+          : [meta?.role_id || (meta as { task_role?: string } | undefined)?.task_role].filter((id): id is string => Boolean(id)),
         task_instructions: meta?.task_instructions || null,
         time_limit_hours: meta?.time_limit_hours || null,
+        display_one: meta?.display_one ?? true,
+        accept_mode: meta?.accept_mode || 'any',
+        notify_role_id: meta?.notify_role_id || null,
+        notify_message: meta?.notify_message || null,
+        task_tab: meta?.task_tab || null,
         action_type: meta?.action_type || null,
         action_target_field: meta?.action_target_field || null,
         action_value: meta?.action_value || null,
@@ -149,6 +157,8 @@ export function definitionToFlow(def: WorkflowDefinition): { nodes: WorkflowFlow
         conditions: t.conditions ?? t.gates ?? [],
         choices: t.choices,
         on_after: t.on_after,
+        line_kind: t.line_kind || null,
+        sequence: t.sequence ?? null,
         isRouterSource,
         sourceNodeKind: fromNodeMeta?.kind,
         sourceNodeLabel: t.from,
@@ -200,8 +210,14 @@ export function flowToDefinition(
       conditions: conds,
       description: n.data.description,
       role_id: n.data.role_id || null,
+      role_ids: n.data.role_ids || (n.data.role_id ? [n.data.role_id] : []),
       task_instructions: n.data.task_instructions || null,
       time_limit_hours: n.data.time_limit_hours || null,
+      display_one: n.data.display_one ?? true,
+      accept_mode: n.data.accept_mode || 'any',
+      notify_role_id: n.data.notify_role_id || null,
+      notify_message: n.data.notify_message || null,
+      task_tab: n.data.task_tab || null,
       action_type: n.data.action_type || null,
       action_target_field: n.data.action_target_field || null,
       action_value: n.data.action_value || null,
@@ -241,6 +257,8 @@ export function flowToDefinition(
         button_style: e.data?.button_style || undefined,
         is_system: isSystemTransition ? true : undefined,
         description: e.data?.description || undefined,
+        line_kind: e.data?.line_kind || undefined,
+        sequence: e.data?.sequence ?? undefined,
       };
       if (e.data?.choices?.length) {
         transition.choices = e.data.choices.map((c) => ({
@@ -525,11 +543,36 @@ export function validateGraphTopology(
     }
 
     if (n.data.kind === 'task') {
-      if (!n.data.role_id) {
-        warnings.push(`Task node '${nodeLabel}' has no dynamic Role assigned.`);
+      if (!n.data.role_id && !(n.data.role_ids && n.data.role_ids.length > 0)) {
+        errors.push(`Task node '${nodeLabel}' must have at least one assignment role.`);
       }
       if (outgoing.length === 0) {
-        warnings.push(`Task node '${nodeLabel}' has no outgoing actions.`);
+        errors.push(`Task node '${nodeLabel}' must have one positive outgoing line.`);
+      } else if (outgoing.length > 2) {
+        errors.push(`Task node '${nodeLabel}' can have at most two outgoing lines: one positive and one negative.`);
+      }
+      const kinds = outgoing.map((edge, index) => {
+        const explicit = String(edge.data?.line_kind || '').trim().toLowerCase();
+        if (explicit === 'positive' || explicit === 'negative') return explicit;
+        return index === 1 ? 'negative' : 'positive';
+      });
+      if (kinds.length > 0 && !kinds.includes('positive')) {
+        errors.push(`Task node '${nodeLabel}' must have one positive outgoing line.`);
+      }
+      if (kinds.filter((kind) => kind === 'negative').length > 1) {
+        errors.push(`Task node '${nodeLabel}' can have only one negative outgoing line.`);
+      }
+      if (kinds.filter((kind) => kind === 'positive').length > 1) {
+        errors.push(`Task node '${nodeLabel}' can have only one positive outgoing line.`);
+      }
+    }
+
+    if (n.data.kind === 'manual') {
+      if (outgoing.length < 2) {
+        errors.push(`Manual Input node '${nodeLabel}' must have more than one outgoing option.`);
+      }
+      if (outgoing.some((e) => e.data?.line_kind === 'negative')) {
+        errors.push(`Manual Input node '${nodeLabel}' cannot have a negative outgoing line.`);
       }
     }
   }

@@ -65,6 +65,8 @@ export function EventEdge({
     sourcePosition,
     targetPosition,
   });
+  // Reverse connections share a midpoint. Shift labels on the downward and upward edges apart.
+  const labelShiftX = Math.abs(targetY - sourceY) > 48 ? (sourceY < targetY ? -42 : 42) : 0;
 
   const commit = () => {
     const next = value.trim();
@@ -121,7 +123,7 @@ export function EventEdge({
           <div
             className="nodrag nopan absolute flex flex-col items-center gap-0.5"
             style={{
-              transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
+              transform: `translate(-50%, -50%) translate(${labelX + labelShiftX}px, ${labelY}px)`,
             }}
           >
           {isRouterBranch ? (
@@ -153,10 +155,10 @@ export function EventEdge({
                 }}
                 placeholder="Action Label"
                 style={{
-                  width: `${Math.max(6, (value || 'Action').length + 2.5)}ch`,
+                  width: `${Math.max(8, (value || 'Action Label').length + 4)}ch`,
                   maxWidth: '380px',
                 }}
-                className={`nodrag nopan rounded border px-2 py-0.5 text-center text-[10px] font-semibold tracking-wide shadow-2xs outline-none transition-colors truncate ${
+                className={`nodrag nopan rounded border px-2 py-0.5 text-center text-[10px] font-semibold tracking-wide shadow-2xs outline-none transition-colors ${
                   is_system
                     ? 'border-gray-200 bg-gray-50 text-gray-500 font-mono italic'
                     : button_style === 'danger'

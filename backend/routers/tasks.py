@@ -4,7 +4,6 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from backend.database import get_db
 from backend.models.task_assignment import TaskAssignment
-from backend.models.base import utc_now
 
 router = APIRouter(prefix="/tasks", tags=["Task Assignments"])
 
@@ -76,10 +75,12 @@ def update_task_status(task_id: str, payload: TaskStatusUpdate, db: Session = De
         raise HTTPException(status_code=404, detail=f"Task assignment '{task_id}' not found")
 
     new_status = payload.status.upper()
-    task.status = new_status
     if new_status in ("COMPLETED", "REJECTED"):
-        task.completed_by = payload.completed_by
-        task.completed_at = utc_now()
+        raise HTTPException(
+            status_code=400,
+            detail="Complete a task assignment by routing the workflow from the record.",
+        )
+    task.status = new_status
     db.commit()
     db.refresh(task)
     return task.to_dict()

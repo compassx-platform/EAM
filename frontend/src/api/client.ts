@@ -490,6 +490,10 @@ export const api = {
     auto_transitions_pending: Array<{ from: string; event: string; when: string[] }>;
     has_published_workflow?: boolean;
     message?: string;
+    can_act?: boolean;
+    already_decided?: boolean;
+    actor_id?: string;
+    current_node?: { kind?: string; name?: string; task_instructions?: string | null; display_one?: boolean | null; task_tab?: string | null } | null;
   }> {
     return request(`/${encodeURIComponent(entityType)}/${encodeURIComponent(id)}/valid-transitions`);
   },
@@ -515,6 +519,9 @@ export const api = {
     routing?: { choice_index: number; choices: Array<{ choice_index: number; to: string; when: string[]; matched: boolean }> };
     side_effects?: Array<{ type: string; success: boolean; [k: string]: unknown }>;
     settled?: Array<{ success: boolean; event: string; from?: string; to?: string; error?: string }>;
+    waiting_for_others?: boolean;
+    workflow_stage?: string;
+    pending_assignees?: number;
   }> {
     return request(`/${encodeURIComponent(entityType)}/transition`, { method: 'POST', body: JSON.stringify(input) });
   },

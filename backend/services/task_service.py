@@ -25,7 +25,9 @@ def create_task_assignments_for_state(
     if not task_node:
         return []
 
-    role_id = task_node.get("role_id")
+    from backend.services.human_workflow import node_role_ids
+
+    role_ids = node_role_ids(task_node)
     instructions = task_node.get("task_instructions") or task_node.get("instructions") or task_node.get("description")
     time_limit_hours = task_node.get("time_limit_hours")
 
@@ -33,81 +35,19 @@ def create_task_assignments_for_state(
     due_date = now + timedelta(hours=int(time_limit_hours)) if time_limit_hours else None
 
     created_assignments: List[TaskAssignment] = []
+    seen_recipients: set = set()
 
-    if role_id:
-        resolution = resolve_workflow_role(
-            db=db,
-            role_id=role_id,
-            custom_fields=custom_fields,
-        )
-        resolved_persons = resolution.get("resolved_persons", [])
-        resolved_emails = resolution.get("resolved_emails", [])
-
-        if resolved_persons:
-            for p in resolved_persons:
-                assignment = TaskAssignment(
-                    id=generate_uuid(),
-                    entity_type=entity_type.lower(),
-                    entity_id=str(entity_id),
-                    workflow_version=workflow_version,
-                    node_id=state_name,
-                    state_name=state_name,
-                    role_id=role_id,
-                    assigned_person_id=p.get("person_id"),
-                    assigned_email=p.get("primary_email"),
-                    status="ASSIGNED",
-                    instructions=instructions,
-                    time_limit_hours=int(time_limit_hours) if time_limit_hours else None,
-                    due_date=due_date,
-                    resolution_trace=resolution,
-                    created_at=now,
-                )
-                db.add(assignment)
-                created_assignments.append(assignment)
-        elif resolved_emails:
-            for email in resolved_emails:
-                assignment = TaskAssignment(
-                    id=generate_uuid(),
-                    entity_type=entity_type.lower(),
-                    entity_id=str(entity_id),
-                    workflow_version=workflow_version,
-                    node_id=state_name,
-                    state_name=state_name,
-                    role_id=role_id,
-                    assigned_person_id=None,
-                    assigned_email=email,
-                    status="ASSIGNED",
-                    instructions=instructions,
-                    time_limit_hours=int(time_limit_hours) if time_limit_hours else None,
-                    due_date=due_date,
-                    resolution_trace=resolution,
-                    created_at=now,
-                )
-                db.add(assignment)
-                created_assignments.append(assignment)
-        else:
-            # Role exists but resolved to 0 persons (e.g. empty group / missing attribute)
-            assignment = TaskAssignment(
-                id=generate_uuid(),
-                entity_type=entity_type.lower(),
-                entity_id=str(entity_id),
-                workflow_version=workflow_version,
-                node_id=state_name,
-                state_name=state_name,
-                role_id=role_id,
-                assigned_person_id=None,
-                assigned_email=None,
-                status="ASSIGNED",
-                instructions=instructions,
-                time_limit_hours=int(time_limit_hours) if time_limit_hours else None,
-                due_date=due_date,
-                resolution_trace=resolution,
-                created_at=now,
-            )
-            db.add(assignment)
-            created_assignments.append(assignment)
-    else:
-        # Task node without explicit role link
+    def _add_assignment(
+        assigned_role_id: Optional[str],
+        person_id: Optional[str],
+        email: Optional[str],
+        resolution: Dict[str, Any],
+    ) -> None:
+        recipient_key = (person_id or "").upper() or (email or "").lower()
+        if recipient_key and recipient_key in seen_recipients:
+            return
+        if recipient_key:
+            seen_recipients.add(recipient_key)
         assignment = TaskAssignment(
             id=generate_uuid(),
             entity_type=entity_type.lower(),
@@ -115,16 +55,43 @@ def create_task_assignments_for_state(
             workflow_version=workflow_version,
             node_id=state_name,
             state_name=state_name,
-            role_id=None,
-            assigned_person_id=None,
-            assigned_email=None,
+            role_id=assigned_role_id,
+            assigned_person_id=person_id,
+            assigned_email=email,
             status="ASSIGNED",
             instructions=instructions,
             time_limit_hours=int(time_limit_hours) if time_limit_hours else None,
             due_date=due_date,
-            resolution_trace={"note": "Task node without assigned role"},
+            resolution_trace=resolution,
             created_at=now,
         )
+        db.add(assignment)
+        created_assignments.append(assignment)
+
+    if role_ids:
+        for assigned_role_id in role_ids:
+            resolution = resolve_workflow_role(
+                db=db,
+                role_id=assigned_role_id,
+                custom_fields=custom_fields,
+            )
+            resolved_persons = resolution.get("resolved_persons", [])
+            resolved_emails = resolution.get("resolved_emails", [])
+            if resolved_persons:
+                for p in resolved_persons:
+                    _add_assignment(assigned_role_id, p.get("person_id"), p.get("primary_email"), resolution)
+            elif resolved_emails:
+                for email in resolved_emails:
+                    _add_assignment(assigned_role_id, None, email, resolution)
+            else:
+                _add_assignment(
+                    assigned_role_id,
+                    None,
+                    None,
+                    resolution,
+                )
+    else:
+        _add_assignment(None, None, None, {"note": "Task node without assigned role"})
     db.flush()
 
     # Dispatch in-app notification for each assignment

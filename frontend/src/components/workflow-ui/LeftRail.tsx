@@ -16,6 +16,8 @@ import {
   ChevronDown,
   Zap,
   Compass,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from 'lucide-react';
 import { NODE_KINDS, type NodeKind } from './types';
 
@@ -88,9 +90,17 @@ interface LeftRailProps {
   onAdd: (kind: NodeKind) => void;
   onAutoArrange: () => void;
   onOpenSettings: () => void;
+  collapsed?: boolean;
+  onToggleCollapsed?: () => void;
 }
 
-export function LeftRail({ onAdd, onAutoArrange, onOpenSettings }: LeftRailProps) {
+export function LeftRail({
+  onAdd,
+  onAutoArrange,
+  onOpenSettings,
+  collapsed: railCollapsed = false,
+  onToggleCollapsed,
+}: LeftRailProps) {
   const [search, setSearch] = useState('');
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
 
@@ -101,12 +111,77 @@ export function LeftRail({ onAdd, onAutoArrange, onOpenSettings }: LeftRailProps
   const q = search.trim().toLowerCase();
   const kindDefs = new Map(NODE_KINDS.map((k) => [k.kind, k]));
 
+  if (railCollapsed) {
+    return (
+      <aside className="flex h-full w-12 shrink-0 flex-col items-center border-r border-gray-200 bg-white py-2 select-none">
+        <button
+          type="button"
+          onClick={onToggleCollapsed}
+          title="Show operators"
+          className="mb-2 rounded p-1.5 text-gray-500 hover:bg-gray-100 hover:text-gray-800 transition-colors"
+        >
+          <PanelLeftOpen className="h-4 w-4" />
+        </button>
+        <div className="flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto px-1">
+          {NODE_KINDS.map(({ kind, label, description }) => {
+            const Icon = KIND_ICONS[kind];
+            const iconColor = KIND_ICON_COLORS[kind] || 'text-gray-600';
+            return (
+              <button
+                key={kind}
+                type="button"
+                draggable
+                onDragStart={(e) => {
+                  e.dataTransfer.setData('application/reactflow', kind);
+                  e.dataTransfer.effectAllowed = 'move';
+                }}
+                onClick={() => onAdd(kind)}
+                title={`${label}: ${description}`}
+                className="rounded-md p-1.5 text-gray-600 hover:bg-gray-100 transition-colors"
+              >
+                <Icon className={`h-4 w-4 ${iconColor}`} />
+              </button>
+            );
+          })}
+        </div>
+        <div className="mt-auto flex flex-col items-center gap-1 border-t border-gray-100 pt-2">
+          <button
+            type="button"
+            onClick={onAutoArrange}
+            title="Auto arrange the canvas layout"
+            className="rounded-md p-1.5 text-gray-500 hover:bg-gray-100 hover:text-gray-800 transition-colors"
+          >
+            <LayoutGrid className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            title="Workflow settings"
+            className="rounded-md p-1.5 text-gray-500 hover:bg-gray-100 hover:text-gray-800 transition-colors"
+          >
+            <Settings className="h-4 w-4" />
+          </button>
+        </div>
+      </aside>
+    );
+  }
+
   return (
     <aside className="flex h-full w-64 shrink-0 flex-col border-r border-gray-200 bg-white select-none">
       {/* Top Header & Search Bar */}
       <div className="p-3.5 pb-2 border-b border-gray-100 shrink-0">
         <div className="flex items-center justify-between mb-2.5">
           <span className="text-xs font-semibold text-gray-900 tracking-tight">Operators</span>
+          {onToggleCollapsed && (
+            <button
+              type="button"
+              onClick={onToggleCollapsed}
+              title="Hide operators"
+              className="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700 transition-colors"
+            >
+              <PanelLeftClose className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
 
         <div className="relative">

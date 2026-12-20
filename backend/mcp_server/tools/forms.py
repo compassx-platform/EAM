@@ -63,6 +63,77 @@ def _stamp_tab(payload: Dict[str, Any], tab_id: Optional[str]) -> Dict[str, Any]
     return payload
 
 
+def _clean_tab_id(value: Optional[str]) -> str:
+    text = (value or "").strip()
+    if not text:
+        return ""
+    if len(text) <= 50 and all(ch.isalnum() or ch in "_-" for ch in text):
+        return text
+    return _slug_tab_id(text)
+
+
+def _is_tab_marker(item: Dict[str, Any], item_id: str) -> bool:
+    marked = bool(item.get("isTab") or item.get("is_tab") or item_id.startswith("tab:"))
+    if not marked:
+        return False
+    return not (
+        item.get("fieldName")
+        or item.get("field_name")
+        or item.get("fieldType")
+        or item.get("field_type")
+    )
+
+
+def _tab_label(item: Dict[str, Any], marker: bool) -> str:
+    if marker:
+        raw = item.get("label") or item.get("tab_title") or item.get("tabTitle") or ""
+    else:
+        raw = item.get("tab_title") or item.get("tabTitle") or ""
+    return str(raw).strip()
+
+
+def _note_tab(
+    ordered: List[Dict[str, Any]],
+    index: Dict[str, int],
+    previous_tabs: Dict[str, Dict[str, Any]],
+    tab_id: str,
+    label: str,
+    marker: bool,
+) -> None:
+    if not tab_id:
+        return
+    if tab_id not in index:
+        previous = previous_tabs.get(tab_id, {})
+        index[tab_id] = len(ordered)
+        ordered.append({
+            "id": tab_id,
+            "label": label or str(previous.get("label") or tab_id),
+            "condition_id": previous.get("condition_id") or None,
+            "visibility_condition": previous.get("visibility_condition") or None,
+        })
+        return
+    if marker and label:
+        ordered[index[tab_id]]["label"] = label
+
+
+def _final_tabs(
+    ordered: List[Dict[str, Any]],
+    kept_tabs: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    if not ordered:
+        return kept_tabs
+    tabs = []
+    for position, tab in enumerate(ordered):
+        tabs.append({
+            "id": tab["id"],
+            "label": tab["label"],
+            "condition_id": tab.get("condition_id") or None,
+            "visibility_condition": tab.get("visibility_condition") or None,
+            "is_default": position == 0,
+        })
+    return tabs
+
+
 def _layout_item_names(item: Dict[str, Any]) -> set:
     names = set()
     item_id = str(item.get("i") or "").strip()
@@ -205,7 +276,9 @@ def forms_save(
     and the item has no inline options, the field's option_list_key is copied onto
     the form. fieldType "select" is stored as dropdown.
 
-    A tab is a separate page of the form. Add one with forms_tab_create.
+    A tab is a separate page of the form. Add one with forms_tab_create, or
+    include tab_id on each layout item. An item marked isTab (or whose id
+    starts with tab:) names the tab and is not stored as a field or a group.
     This save keeps a field's existing tab when the layout item does not include one.
 
     Args:
@@ -229,7 +302,13 @@ def forms_save(
             for existing in ((form.layout or []) if form else [])
             if isinstance(existing, dict) and existing.get("i")
         }
-        kept_tabs = list(form.tabs or []) if form else []
+        kept_tabs = [
+            dict(tab) for tab in ((form.tabs or []) if form else [])
+            if isinstance(tab, dict) and str(tab.get("id") or "").strip()
+        ]
+        previous_tabs = {str(tab.get("id")): tab for tab in kept_tabs}
+        ordered_tabs: List[Dict[str, Any]] = []
+        tab_index: Dict[str, int] = {}
         known = set(fields)
         used = set()
         seen = set()
@@ -245,12 +324,18 @@ def forms_save(
 
             w = max(1, min(int(item.get("w", 6)), cols))
             h = max(1, int(item.get("h", 1)))
-            is_grp = bool(item.get("isGroup") or item.get("is_group") or i.startswith("group:"))
-            is_hdr = bool(item.get("isHeader") or item.get("is_header") or i.startswith("header:"))
+            marker = _is_tab_marker(item, i)
+            is_grp = bool(item.get("isGroup") or item.get("is_group") or i.startswith("group:")) and not marker
+            is_hdr = bool(item.get("isHeader") or item.get("is_header") or i.startswith("header:")) and not marker
             group_id = (item.get("group_id") or item.get("groupId") or ("" if not is_grp else i)).strip() or None
             group_title = (item.get("group_title") or item.get("groupTitle") or (item.get("label") if is_grp else "") or "").strip() or None
             vis_cond = item.get("visibility_condition") or item.get("visibilityCondition") or None
-            tab_id = _kept_tab_id(item, previous_by_i.get(i))
+            tab_id = _clean_tab_id(_kept_tab_id(item, previous_by_i.get(i)))
+            if not tab_id and marker and i.startswith("tab:"):
+                tab_id = _clean_tab_id(i[4:])
+            _note_tab(ordered_tabs, tab_index, previous_tabs, tab_id, _tab_label(item, marker), marker)
+            if marker:
+                continue
 
             if is_hdr or is_grp:
                 cleaned.append(_stamp_tab({
@@ -361,16 +446,26 @@ def forms_save(
                 "inputSuffix": (item.get("inputSuffix") or item.get("input_suffix") or "").strip() or None,
             }, tab_id))
 
+        final_tabs = _final_tabs(ordered_tabs, kept_tabs)
+
         if form:
-            has_changed = form.layout != cleaned or form.cols != cols or form.row_height != row_height
+            has_changed = (
+                form.layout != cleaned
+                or list(form.tabs or []) != final_tabs
+                or form.cols != cols
+                or form.row_height != row_height
+            )
             if has_changed:
                 new_version = (form.version_number or 1) + 1
                 form.version_number = new_version
                 form.version_label = f"v{new_version}"
                 form.layout = cleaned
+                form.tabs = final_tabs
                 form.cols = cols
                 form.row_height = row_height
                 form.updated_at = utc_now()
+                flag_modified(form, "layout")
+                flag_modified(form, "tabs")
 
                 fv = FormVersion(
                     id=generate_uuid(),
@@ -379,7 +474,7 @@ def forms_save(
                     version_label=f"v{new_version}",
                     layout=cleaned,
                     sections=[],
-                    tabs=kept_tabs,
+                    tabs=final_tabs,
                     cols=cols,
                     row_height=row_height,
                     created_at=utc_now(),
@@ -394,6 +489,7 @@ def forms_save(
                 version_number=1,
                 version_label="v1",
                 layout=cleaned,
+                tabs=final_tabs,
                 cols=cols,
                 row_height=row_height,
             )
@@ -405,7 +501,7 @@ def forms_save(
                 version_label="v1",
                 layout=cleaned,
                 sections=[],
-                tabs=[],
+                tabs=final_tabs,
                 cols=cols,
                 row_height=row_height,
                 created_at=utc_now(),

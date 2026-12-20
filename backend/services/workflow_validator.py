@@ -277,6 +277,41 @@ def validate_workflow_definition(
                     if n_name in states_with_outgoing:
                         warnings.append(f"Stop node '{n_name}' has outgoing transitions")
 
+                outgoing_rows = [t for t in transitions if isinstance(t, dict) and t.get("from") == n_name]
+                if n_kind == "task":
+                    from backend.services.human_workflow import node_role_ids
+                    if not node_role_ids(n):
+                        errors.append(f"Task node '{n_name}' must have at least one assignment role")
+                    if len(outgoing_rows) == 0:
+                        errors.append(f"Task node '{n_name}' must have one positive outgoing line")
+                    if len(outgoing_rows) > 2:
+                        errors.append(f"Task node '{n_name}' can have at most two outgoing lines: one positive and one negative")
+                    kinds = []
+                    for idx, row in enumerate(outgoing_rows):
+                        explicit = str(row.get("line_kind") or "").strip().lower()
+                        kinds.append(explicit if explicit in ("positive", "negative") else ("negative" if idx == 1 else "positive"))
+                    if kinds and "positive" not in kinds:
+                        errors.append(f"Task node '{n_name}' must have one positive outgoing line")
+                    if kinds.count("negative") > 1:
+                        errors.append(f"Task node '{n_name}' can have only one negative outgoing line")
+                    if kinds.count("positive") > 1:
+                        errors.append(f"Task node '{n_name}' can have only one positive outgoing line")
+
+                if n_kind == "manual":
+                    if len(outgoing_rows) < 2:
+                        errors.append(f"Manual Input node '{n_name}' must have more than one outgoing option")
+                    for row in outgoing_rows:
+                        if str(row.get("line_kind") or "").strip().lower() == "negative":
+                            errors.append(f"Manual Input node '{n_name}' cannot have a negative outgoing line")
+                    incoming_from_wait = False
+                    for t in transitions:
+                        if isinstance(t, dict) and t.get("to") == n_name:
+                            src = next((item for item in nodes if isinstance(item, dict) and item.get("name") == t.get("from")), None)
+                            if src and src.get("kind") == "wait":
+                                incoming_from_wait = True
+                    if incoming_from_wait:
+                        warnings.append(f"Wait node cannot precede Manual Input node '{n_name}'")
+
     # Reachability analysis from initial/start state
     if start_state_name and start_state_name in state_set:
         reachable = {start_state_name}

@@ -29,6 +29,9 @@ class TaskAssignment(Base):
     escalation_reason = Column(String(255), nullable=True)
     completed_by = Column(String(255), nullable=True)
     completed_at = Column(DateTime(timezone=True), nullable=True)
+    decision_event = Column(String(100), nullable=True)
+    decision_memo = Column(String(1000), nullable=True)
+    decided_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
 
     role = relationship("WorkflowRole", foreign_keys=[role_id])
@@ -63,5 +66,8 @@ class TaskAssignment(Base):
             "escalation_reason": self.escalation_reason,
             "completed_by": self.completed_by,
             "completed_at": self.completed_at.isoformat() if self.completed_at else None,
+            "decision_event": self.decision_event,
+            "decision_memo": self.decision_memo,
+            "decided_at": self.decided_at.isoformat() if self.decided_at else None,
             "created_at": self.created_at.isoformat() if self.created_at else None,
         }

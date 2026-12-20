@@ -280,7 +280,7 @@ def test_task_assignment_on_workflow_execution(client: TestClient, test_db: Sess
         json={
             "entity_id": entity_id,
             "event_type": "APPROVE",
-            "actor_id": "approver@example.com",
+            "actor_id": "ALICE_SUP",
         },
     )
     assert res.status_code == 200
@@ -293,4 +293,103 @@ def test_task_assignment_on_workflow_execution(client: TestClient, test_db: Sess
     review_task = next((t for t in tasks if t["state_name"] == "Safety Review"), None)
     assert review_task is not None
     assert review_task["status"] == "COMPLETED"
-    assert review_task["completed_by"] == "approver@example.com"
+    assert review_task["completed_by"] == "ALICE_SUP"
+
+
+def test_reject_completes_approval_task_when_status_differs_from_stage(client: TestClient, test_db: Session):
+    for person_id, display_name, email in (
+        ("ALICE_SUP", "Alice Supervisor", "alice.sup@example.com"),
+        ("TECH_BOB", "Bob Technician", "bob.tech@example.com"),
+    ):
+        person = test_db.query(Person).filter(Person.person_id == person_id).first()
+        if not person:
+            test_db.add(Person(
+                person_id=person_id,
+                display_name=display_name,
+                primary_email=email,
+                status="ACTIVE",
+            ))
+    test_db.commit()
+
+    if not test_db.query(WorkflowRole).filter(WorkflowRole.id == "ROLE_INCIDENT_APPROVER").first():
+        test_db.add(WorkflowRole(
+            id="ROLE_INCIDENT_APPROVER",
+            name="Incident Approver",
+            role_type="PERSON",
+            person_id="ALICE_SUP",
+        ))
+    if not test_db.query(WorkflowRole).filter(WorkflowRole.id == "ROLE_INCIDENT_REPORTER").first():
+        test_db.add(WorkflowRole(
+            id="ROLE_INCIDENT_REPORTER",
+            name="Incident Reporter",
+            role_type="DATASET_ATTRIBUTE",
+            field_name="requestedby",
+        ))
+    test_db.commit()
+
+    wf_def = {
+        "states": ["Draft", "Approval", "Revise Report", "Approved"],
+        "terminal_states": ["Approved"],
+        "nodes": [
+            {"name": "Draft", "kind": "start", "entity_status": "DRAFT"},
+            {
+                "name": "Approval",
+                "kind": "task",
+                "entity_status": "SUBMITTED",
+                "role_id": "ROLE_INCIDENT_APPROVER",
+            },
+            {
+                "name": "Revise Report",
+                "kind": "task",
+                "entity_status": "DRAFT",
+                "role_id": "ROLE_INCIDENT_REPORTER",
+            },
+            {"name": "Approved", "kind": "stop", "entity_status": "APPROVED"},
+        ],
+        "transitions": [
+            {"from": "Draft", "event": "START", "to": "Approval", "conditions": []},
+            {"from": "Approval", "event": "APPROVE", "to": "Approved", "conditions": []},
+            {"from": "Approval", "event": "REJECT", "to": "Revise Report", "conditions": []},
+            {"from": "Revise Report", "event": "SUBMIT", "to": "Approval", "conditions": []},
+        ],
+        "auto_transitions": [{"from": "Draft", "event": "START", "when": []}],
+    }
+    test_db.add(WorkflowDefinition(
+        entity_type="workorder",
+        version_label="v_reject_return",
+        status="published",
+        definition=wf_def,
+        published_at=utc_now(),
+    ))
+    test_db.commit()
+
+    created = client.post(
+        "/api/workorder/create",
+        json={
+            "custom_fields": {
+                "title": "Reject return",
+                "description": "Needs revision",
+                "priority": "High",
+                "requestedby": "TECH_BOB",
+            },
+            "workflow_version": "v_reject_return",
+        },
+    )
+    assert created.status_code == 200, created.text
+    entity_id = created.json()["entity_id"]
+    assert created.json()["status"] == "SUBMITTED"
+
+    rejected = client.post(
+        "/api/workorder/transition",
+        json={"entity_id": entity_id, "event_type": "REJECT", "actor_id": "ALICE_SUP"},
+    )
+    assert rejected.status_code == 200, rejected.text
+    assert rejected.json()["new_status"] == "DRAFT"
+
+    tasks = client.get(f"/api/tasks/assignments?entity_type=workorder&entity_id={entity_id}").json()["items"]
+    approval = next(t for t in tasks if t["state_name"] == "Approval")
+    revise = next(t for t in tasks if t["state_name"] == "Revise Report")
+    assert approval["status"] == "COMPLETED"
+    assert approval["completed_by"] == "ALICE_SUP"
+    assert revise["status"] == "ASSIGNED"
+    assert revise["assigned_person_id"] == "TECH_BOB"

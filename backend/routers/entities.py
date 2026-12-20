@@ -14,6 +14,7 @@ from backend.services.command_handler import (
     StaleWriteError,
     InvalidTransitionError,
     ConditionFailedError,
+    NotAssigneeError,
 )
 from backend.models.base import utc_now
 from backend.services.field_validator import FieldValidationError, validate_custom_fields
@@ -72,7 +73,7 @@ def resolve_actor(
     workspace_id: Optional[str] = None,
     workspace_slug: Optional[str] = None,
 ) -> tuple[str, list[str]]:
-    if not explicit_actor_id and not header_actor_id:
+    if user_token:
         try:
             compassx = actor_from_compassx(user_token, workspace_id, workspace_slug)
         except CompassxUserError as exc:
@@ -155,7 +156,7 @@ def propose_transition_endpoint(
             entity_id=req.entity_id,
             event_type=req.event_type,
             actor_id=actor_id,
-            actor_type=req.actor_type,
+            actor_type="human",
             actor_roles=roles,
             payload=req.payload,
             custom_fields_delta=req.custom_fields_delta,
@@ -170,6 +171,8 @@ def propose_transition_endpoint(
         raise HTTPException(status_code=422, detail={"error_code": "condition_failed", "message": gfe.message, "details": gfe.details})
     except InvalidTransitionError as ite:
         raise HTTPException(status_code=400, detail={"error_code": "invalid_transition", "message": ite.message, "details": ite.details})
+    except NotAssigneeError as nae:
+        raise HTTPException(status_code=403, detail={"error_code": nae.code, "message": nae.message, "details": nae.details})
     except CommandError as ce:
         raise HTTPException(status_code=400, detail={"error_code": ce.code, "message": ce.message, "details": ce.details})
     except FieldValidationError as fve:
@@ -200,7 +203,7 @@ def simulate_transition_endpoint(
         entity_id=req.entity_id,
         event_type=req.event_type,
         actor_id=actor_id,
-        actor_type=req.actor_type,
+        actor_type="human",
         actor_roles=roles,
         custom_fields_override=req.custom_fields_override,
         current_status_override=req.current_status_override,
@@ -343,7 +346,16 @@ def update_entity_fields_endpoint(
 
 
 @router.get("/api/{entity_type}/{id}/valid-transitions")
-def get_valid_transitions(entity_type: str, id: str, db: Session = Depends(get_db)):
+def get_valid_transitions(
+    entity_type: str,
+    id: str,
+    x_actor_id: Optional[str] = Header(None, alias="X-Actor-Id"),
+    x_actor_role: Optional[str] = Header(None, alias="X-Actor-Role"),
+    x_user_token: Optional[str] = Header(None, alias="X-Compassx-User-Token"),
+    x_workspace_id: Optional[str] = Header(None, alias="X-Workspace-Id"),
+    x_workspace_slug: Optional[str] = Header(None, alias="X-Workspace-Slug"),
+    db: Session = Depends(get_db),
+):
     """
     Given current status and bound workflow_version, returns the list of event_types
     legally callable next to drive action buttons in the UI (Section 8).
@@ -382,44 +394,80 @@ def get_valid_transitions(entity_type: str, id: str, db: Session = Depends(get_d
             "message": f"No published workflow is available for '{key}'. Please publish a workflow in Workflow Studio.",
         }
 
-    transitions = (wf.definition or {}).get("transitions", [])
-    valid_transitions = []
-    current_stage = getattr(entity, "workflow_stage", None) or entity.status
+    from backend.services.human_workflow import (
+        actor_assignment,
+        actor_can_route_task,
+        current_node as lookup_node,
+        open_assignments_for_stage,
+        outgoing_transitions,
+        permitted_transitions,
+        sorted_human_transitions,
+    )
 
-    for t in transitions:
-        t_from = t.get("from")
-        if t_from in (current_stage, entity.status):
-            event_name = t.get("event") or t.get("label") or (f"TO_{t.get('to')}" if t.get("to") else "ACTION")
-            is_sys = bool(
-                t.get("is_system")
-                or event_name in ["EXPIRED", "TRUE", "FALSE", "TIMEOUT", "AUTO"]
-            )
-            entry: Dict[str, Any] = {
-                "event_type": event_name,
-                "to_state": t.get("to"),
-                "conditions": t.get("conditions", []) or [],
-                "label": t.get("label") or t.get("button_label"),
-                "button_label": t.get("button_label") or t.get("label"),
-                "button_style": t.get("button_style") or t.get("style"),
-                "is_system": is_sys,
-                "description": t.get("description") or t.get("instructions"),
-            }
-            if t.get("choices"):
-                entry["choices"] = t.get("choices")
-            if t.get("on_after"):
-                entry["on_after"] = t.get("on_after")
-            valid_transitions.append(entry)
+    definition = wf.definition or {}
+    current_stage = getattr(entity, "workflow_stage", None) or entity.status
+    node_meta = lookup_node(definition, current_stage, entity.status)
+    node_kind = (node_meta or {}).get("kind")
+    actor_id, actor_roles = resolve_actor(
+        None, None, x_actor_id, x_actor_role, db, x_user_token, x_workspace_id, x_workspace_slug,
+    )
+    outgoing = sorted_human_transitions(
+        outgoing_transitions(definition, current_stage, entity.status),
+        node_kind,
+    )
+    permitted_events = {
+        (row.get("event") or "").upper()
+        for row in permitted_transitions(
+            db=db,
+            definition=definition,
+            stage=current_stage,
+            status=entity.status,
+            custom_fields=dict(entity.custom_fields or {}),
+            actor_id=actor_id,
+            actor_roles=actor_roles,
+        )
+    }
+
+    valid_transitions = []
+    for t in outgoing:
+        event_name = t.get("event") or t.get("label") or (f"TO_{t.get('to')}" if t.get("to") else "ACTION")
+        is_sys = bool(
+            t.get("is_system")
+            or event_name in ["EXPIRED", "TRUE", "FALSE", "TIMEOUT", "AUTO"]
+        )
+        entry: Dict[str, Any] = {
+            "event_type": event_name,
+            "to_state": t.get("to"),
+            "conditions": t.get("conditions", []) or [],
+            "label": t.get("label") or t.get("button_label"),
+            "button_label": t.get("button_label") or t.get("label"),
+            "button_style": t.get("button_style") or t.get("style"),
+            "is_system": is_sys,
+            "description": t.get("description") or t.get("instructions"),
+            "line_kind": t.get("line_kind"),
+            "sequence": t.get("_sequence"),
+            "permitted": (event_name or "").upper() in permitted_events,
+        }
+        if t.get("choices"):
+            entry["choices"] = t.get("choices")
+        if t.get("on_after"):
+            entry["on_after"] = t.get("on_after")
+        valid_transitions.append(entry)
 
     auto_pending = []
-    for a in (wf.definition or {}).get("auto_transitions", []) or []:
+    for a in definition.get("auto_transitions", []) or []:
         if a.get("from") in (current_stage, entity.status):
             auto_pending.append(a)
 
-    current_node = None
-    for n in (wf.definition or {}).get("nodes", []) or []:
-        if n.get("name") in (current_stage, entity.status):
-            current_node = n
-            break
+    can_act = True
+    already_decided = False
+    if node_kind == "task":
+        assignments = open_assignments_for_stage(db, key, id, current_stage, entity.status)
+        can_act = actor_can_route_task(db, actor_id, "human", assignments)
+        mine = actor_assignment(db, assignments, actor_id)
+        already_decided = bool(mine and (mine.decision_event or "").strip())
+        if already_decided:
+            can_act = False
 
     return {
         "entity_id": id,
@@ -427,10 +475,13 @@ def get_valid_transitions(entity_type: str, id: str, db: Session = Depends(get_d
         "current_status": entity.status,
         "workflow_stage": current_stage,
         "workflow_version": wf.version_label,
-        "current_node": current_node,
+        "current_node": node_meta,
         "valid_transitions": valid_transitions,
         "auto_transitions_pending": auto_pending,
         "has_published_workflow": True,
+        "can_act": can_act,
+        "already_decided": already_decided,
+        "actor_id": actor_id,
     }
 
 

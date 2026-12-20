@@ -66,6 +66,7 @@ import type {
 } from '../../types';
 import { InfoTooltip } from '../people/InfoTooltip';
 import { WorkflowInstanceVisualizer } from './WorkflowInstanceVisualizer';
+import { WorkflowChoicePanel } from './WorkflowChoicePanel';
 import { DocumentPickerModal } from '../documents';
 
 export interface EntityFormViewProps {
@@ -285,6 +286,8 @@ export function EntityFormView({
   const [entityRecord, setEntityRecord] = useState<EntityRecord | null>(initialEntity || null);
   const [events, setEvents] = useState<EntityEvent[]>([]);
   const [validTransitions, setValidTransitions] = useState<ValidTransition[]>([]);
+  const [canActOnTask, setCanActOnTask] = useState(false);
+  const [alreadyDecided, setAlreadyDecided] = useState(false);
   const displayTransitions = useMemo(() => {
     return validTransitions.filter((t) => {
       const eventUpper = (t.event_type || '').toUpperCase();
@@ -306,7 +309,6 @@ export function EntityFormView({
   const [persons, setPersons] = useState<Person[]>([]);
   const [personGroups, setPersonGroups] = useState<PersonGroup[]>([]);
   const [taskAssignments, setTaskAssignments] = useState<TaskAssignment[]>([]);
-  const [completingTaskId, setCompletingTaskId] = useState<string | null>(null);
   const [escalatingTaskId, setEscalatingTaskId] = useState<string | null>(null);
   const [scanningEscalations, setScanningEscalations] = useState(false);
   const [cols, setCols] = useState(12);
@@ -447,6 +449,8 @@ export function EntityFormView({
         loadedCustomFields = entityDetail.entity?.custom_fields || {};
         setEvents(entityDetail.events || []);
         setValidTransitions(validRes.valid_transitions || []);
+        setCanActOnTask((validRes as { can_act?: boolean }).can_act === true);
+        setAlreadyDecided(Boolean((validRes as { already_decided?: boolean }).already_decided));
         setTaskAssignments(taskRes.items || []);
         setSubprocessData(subRes);
         const hasPub = (validRes as any).has_published_workflow !== false;
@@ -461,6 +465,8 @@ export function EntityFormView({
           api.getSubprocess(entityType, initialEntity.id).catch(() => null),
         ]);
         setValidTransitions(validRes.valid_transitions || []);
+        setCanActOnTask((validRes as { can_act?: boolean }).can_act === true);
+        setAlreadyDecided(Boolean((validRes as { already_decided?: boolean }).already_decided));
         setTaskAssignments(taskRes.items || []);
         setSubprocessData(subRes);
         const hasPub = (validRes as any).has_published_workflow !== false;
@@ -679,17 +685,21 @@ export function EntityFormView({
     }
   };
 
-  const handleFireTransition = async (t: ValidTransition) => {
+  const handleFireTransition = async (t: ValidTransition, memo?: string) => {
     if (!currentEntity || firingEvent) return;
     setFiringEvent(t.event_type);
     setTransitionError(null);
     try {
       const delta = getCustomFieldsDelta();
-      await api.transition(entityType, {
+      const result = await api.transition(entityType, {
         entity_id: currentEntity.id,
         event_type: t.event_type,
         custom_fields_delta: delta,
+        payload: memo ? { memo } : undefined,
       });
+      if (result.waiting_for_others) {
+        setTransitionError(null);
+      }
       setIsDirty(false);
       await loadData(true);
       onRecordUpdated?.();
@@ -697,22 +707,6 @@ export function EntityFormView({
       setTransitionError(e.message || `Failed to fire transition "${t.event_type}"`);
     } finally {
       setFiringEvent(null);
-    }
-  };
-
-  const handleCompleteTask = async (taskId: string) => {
-    setCompletingTaskId(taskId);
-    try {
-      await api.updateTaskStatus(taskId, {
-        status: 'COMPLETED',
-        completed_by: 'Current User',
-      });
-      await loadData(true);
-      onRecordUpdated?.();
-    } catch (err: any) {
-      setTransitionError(err.message || 'Failed to complete task assignment');
-    } finally {
-      setCompletingTaskId(null);
     }
   };
 
@@ -763,6 +757,28 @@ export function EntityFormView({
   }, [workflowDef, currentStage, currentEntity?.status]);
 
   const isInteractionState = currentStateNode?.kind === 'interaction';
+  const isTaskState = currentStateNode?.kind === 'task';
+  const isManualState = currentStateNode?.kind === 'manual';
+  const earlierMemos = useMemo(() => {
+    const fromEvents = events
+      .map((ev) => {
+        const payload = ev.payload as Record<string, unknown> | null | undefined;
+        const memo = payload && typeof payload.memo === 'string' ? payload.memo.trim() : '';
+        return memo;
+      })
+      .filter(Boolean);
+    const fromAssignments = taskAssignments
+      .map((task) => (task.decision_memo || '').trim())
+      .filter(Boolean);
+    const seen = new Set<string>();
+    const unique: string[] = [];
+    for (const memo of [...fromEvents, ...fromAssignments]) {
+      if (seen.has(memo)) continue;
+      seen.add(memo);
+      unique.push(memo);
+    }
+    return unique.slice(-5);
+  }, [events, taskAssignments]);
 
   const autoSwitchedKeyRef = useRef<string | null>(null);
 
@@ -798,6 +814,23 @@ export function EntityFormView({
     }
     autoSwitchedKeyRef.current = currentStageKey;
   }, [isInteractionState, currentStateNode?.interaction_tab, visibleTabs, currentEntity, currentStage]);
+
+  useEffect(() => {
+    if (!isTaskState || visibleTabs.length === 0) return;
+    const currentStageKey = currentEntity ? `${currentEntity.id}:${currentStage || currentEntity.status}:task` : null;
+    if (!currentStageKey || autoSwitchedKeyRef.current === currentStageKey) return;
+    const targetKey = currentStateNode?.task_tab?.toLowerCase()?.trim();
+    if (!targetKey) return;
+    const matchedTab = visibleTabs.find(
+      (t) => t.id.toLowerCase() === targetKey || t.label.toLowerCase() === targetKey
+    );
+    if (matchedTab) {
+      autoSwitchedKeyRef.current = currentStageKey;
+      if (matchedTab.id !== activeTabId) {
+        setActiveTabId(matchedTab.id);
+      }
+    }
+  }, [isTaskState, currentStateNode?.task_tab, visibleTabs, currentEntity, currentStage, activeTabId]);
 
   const handleJumpToInteractionTarget = () => {
     if (!currentStateNode) return;
@@ -890,9 +923,18 @@ export function EntityFormView({
       }
     }
 
-    // 6. Default across all other post-creation workflow stages (e.g. Approval, Review, Active): Read-Only!
+    // 6. Task application tab is editable for the assignee when a tab is configured
+    if (isTaskState && canActOnTask) {
+      const itTab = it.tabId ?? (it as any).tab_id ?? 'general';
+      const targetTab = currentStateNode?.task_tab?.toLowerCase()?.trim();
+      if (targetTab && (itTab.toLowerCase() === targetTab || parentTab?.label?.toLowerCase() === targetTab)) {
+        return false;
+      }
+    }
+
+    // 7. Default across all other post-creation workflow stages (e.g. Approval, Review, Active): Read-Only!
     return true;
-  }, [isTerminal, isInitialDraftState, isInteractionState, currentStateNode, items, tabs, valuesForCondition, conditions]);
+  }, [isTerminal, isInitialDraftState, isInteractionState, isTaskState, canActOnTask, currentStateNode, items, tabs, valuesForCondition, conditions]);
 
   const computeFallbackReadOnly = useCallback((_fieldName: string): boolean => {
     if (isTerminal) return true;
@@ -1096,14 +1138,33 @@ export function EntityFormView({
                     </span>
                   </div>
                   <p className="mt-0.5 text-xs text-gray-500">
-                    {validTransitions.length > 0
-                      ? `Click an action to transition this ${entityType} record to the next workflow stage.`
-                      : `This record is currently in state "${currentStage || currentEntity.status}".`}
+                    {isTaskState
+                      ? 'Complete the assignment to route this record.'
+                      : isManualState
+                        ? 'Choose the next option to continue this workflow.'
+                        : validTransitions.length > 0
+                          ? `Click an action to transition this ${entityType} record to the next workflow stage.`
+                          : `This record is currently in state "${currentStage || currentEntity.status}".`}
                   </p>
                 </div>
               </div>
 
+              {(isTaskState || isManualState) && (
+                <WorkflowChoicePanel
+                  kind={isManualState ? 'manual' : 'task'}
+                  title={currentStage || currentEntity.status}
+                  instructions={currentStateNode?.task_instructions || currentStateNode?.description}
+                  options={displayTransitions}
+                  canAct={isManualState ? true : canActOnTask}
+                  alreadyDecided={alreadyDecided}
+                  firingEvent={firingEvent}
+                  earlierMemos={earlierMemos}
+                  onChoose={(transition, memo) => handleFireTransition(transition, memo)}
+                />
+              )}
+
               {/* Action Buttons: Directly fire the event on 1 click */}
+              {!(isTaskState || isManualState) && (
               <div className="flex flex-wrap items-center gap-2">
                 {displayTransitions.length === 0 ? (
                   <div className={`flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium border ${
@@ -1185,6 +1246,23 @@ export function EntityFormView({
                   </button>
                 )}
               </div>
+              )}
+              {(isTaskState || isManualState) && !isTerminal && (
+                <button
+                  type="button"
+                  disabled={savingFields || (!isDirty && !saveSuccess)}
+                  onClick={handleSaveFields}
+                  className={`flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold shadow-2xs transition-colors cursor-pointer ${
+                    isDirty
+                      ? 'border-blue-600 bg-blue-600 text-white hover:bg-blue-700'
+                      : saveSuccess
+                      ? 'border-emerald-500 bg-emerald-50 text-emerald-700'
+                      : 'border-gray-200 bg-white text-gray-400 cursor-not-allowed opacity-75'
+                  }`}
+                >
+                  <span>{savingFields ? 'Saving…' : saveSuccess ? 'Saved!' : 'Save Changes'}</span>
+                </button>
+              )}
             </div>
 
             {/* Inline Transition Error Banner if condition or execution fails */}
@@ -1569,21 +1647,7 @@ export function EntityFormView({
                             <>
                               <button
                                 type="button"
-                                disabled={completingTaskId === task.id || escalatingTaskId === task.id}
-                                onClick={() => handleCompleteTask(task.id)}
-                                className="inline-flex items-center gap-1.5 rounded-lg bg-white hover:bg-gray-50 border border-gray-200 px-3 py-1.5 text-xs font-semibold text-gray-800 shadow-2xs hover:border-gray-300 transition-colors disabled:opacity-50"
-                              >
-                                {completingTaskId === task.id ? (
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin text-gray-600" />
-                                ) : (
-                                  <Check className="h-3.5 w-3.5 text-emerald-600" />
-                                )}
-                                <span>Complete</span>
-                              </button>
-
-                              <button
-                                type="button"
-                                disabled={completingTaskId === task.id || escalatingTaskId === task.id}
+                                disabled={escalatingTaskId === task.id}
                                 onClick={() => handleEscalateTask(task.id)}
                                 title="Escalate task to supervisor or delegate"
                                 className="inline-flex items-center gap-1 rounded-lg bg-white hover:bg-amber-50 border border-gray-200 hover:border-amber-300 px-2.5 py-1.5 text-xs font-semibold text-gray-700 hover:text-amber-800 shadow-2xs transition-colors disabled:opacity-50"

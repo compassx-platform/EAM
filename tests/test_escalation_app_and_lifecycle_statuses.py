@@ -113,7 +113,7 @@ def test_entity_lifecycle_statuses_and_workflow_node_mapping(client: TestClient,
                 },
                 {
                     "name": "Field_Inspection",
-                    "kind": "task",
+                    "kind": "state",
                     "entity_status": "INVESTIGATING",
                 },
                 {

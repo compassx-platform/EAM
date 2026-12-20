@@ -18,6 +18,10 @@ export interface WorkflowTransition {
   button_style?: 'primary' | 'secondary' | 'danger' | 'default' | null;
   is_system?: boolean | null;
   description?: string | null;
+  /** Maximo-style line polarity for task nodes. */
+  line_kind?: 'positive' | 'negative' | null;
+  /** Display order for Manual Input options. */
+  sequence?: number | null;
   /** Absent/null for decision nodes that use `choices`. */
   to?: string | null;
   /** Legacy alias for `conditions` (read for backward compatibility with pre-registry drafts). */
@@ -61,8 +65,14 @@ export interface WorkflowNodeMeta {
   conditions?: string[];
   description?: string;
   role_id?: string | null;
+  role_ids?: string[] | null;
   task_instructions?: string | null;
   time_limit_hours?: number | null;
+  display_one?: boolean | null;
+  accept_mode?: 'any' | 'all' | null;
+  notify_role_id?: string | null;
+  notify_message?: string | null;
+  task_tab?: string | null;
   entity_status?: string | null;
   action_type?: string | null;
   action_target_field?: string | null;
@@ -399,6 +409,9 @@ export interface ValidTransition {
   conditions: string[];
   choices?: WorkflowChoice[];
   on_after?: WorkflowAction[];
+  line_kind?: 'positive' | 'negative' | null;
+  sequence?: number | null;
+  permitted?: boolean;
 }
 
 export type ConditionAction = 'hide' | 'show' | 'readonly' | 'editable';
@@ -830,6 +843,9 @@ export interface TaskAssignment {
   escalation_reason?: string | null;
   completed_by?: string | null;
   completed_at?: string | null;
+  decision_event?: string | null;
+  decision_memo?: string | null;
+  decided_at?: string | null;
   created_at: string;
 }
 

@@ -105,6 +105,7 @@ interface NodeInspectorProps {
   onNodeDataChange?: (nodeId: string, updates: Partial<StateNodeData>) => void;
   onSetRouterBranch?: (nodeId: string, branch: 'TRUE' | 'FALSE', targetState: string) => void;
   onEvent: (id: string, event: string) => void;
+  onEdgeDataChange?: (id: string, updates: { line_kind?: 'positive' | 'negative' | null; sequence?: number | null }) => void;
   onRemoveConnection: (id: string) => void;
   onAddRoute?: (sourceId: string, targetId: string) => string | void;
   onEditCondition?: (condition: ConditionDefinition) => void;
@@ -132,6 +133,7 @@ export function NodeInspector({
   onNodeDataChange,
   onSetRouterBranch,
   onEvent,
+  onEdgeDataChange,
   onRemoveConnection,
   onAddRoute,
   onEditCondition,
@@ -340,8 +342,18 @@ export function NodeInspector({
         <TaskAssignmentSection
           node={node}
           roles={roles}
+          formTabs={formTabs}
           onNodeTaskAssignment={onNodeTaskAssignment}
+          onNodeDataChange={onNodeDataChange}
           onOpenRolesModule={onOpenRolesModule}
+        />
+      )}
+
+      {kind === 'manual' && (
+        <ManualInputSection
+          node={node}
+          edges={edges}
+          onNodeDataChange={onNodeDataChange}
         />
       )}
 
@@ -795,6 +807,33 @@ export function NodeInspector({
                     <EventNameInput edge={edge} onCommit={onEvent} />
                   </div>
 
+                  {kind === 'task' && (
+                    <div className="flex flex-col gap-1">
+                      <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400">Line</label>
+                      <select
+                        value={edge.data?.line_kind || 'positive'}
+                        onChange={(e) => onEdgeDataChange?.(edge.id, { line_kind: e.target.value as 'positive' | 'negative' })}
+                        className="w-full rounded-md border border-gray-300 bg-white px-2 py-1.5 text-xs font-medium text-gray-800 focus:border-blue-500 focus:outline-none"
+                      >
+                        <option value="positive">Positive</option>
+                        <option value="negative">Negative</option>
+                      </select>
+                    </div>
+                  )}
+
+                  {kind === 'manual' && (
+                    <div className="flex flex-col gap-1">
+                      <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400">Sequence</label>
+                      <input
+                        type="number"
+                        min="1"
+                        value={edge.data?.sequence ?? ''}
+                        onChange={(e) => onEdgeDataChange?.(edge.id, { sequence: e.target.value ? Number(e.target.value) : null })}
+                        className="w-full rounded-md border border-gray-300 bg-white px-2 py-1.5 text-xs font-medium text-gray-800 focus:border-blue-500 focus:outline-none"
+                      />
+                    </div>
+                  )}
+
                   <div className="flex flex-col gap-1">
                     <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400">Destination</label>
                     <select
@@ -1169,11 +1208,14 @@ function RouterBranchSection({
 function TaskAssignmentSection({
   node,
   roles = [],
+  formTabs = [],
   onNodeTaskAssignment,
+  onNodeDataChange,
   onOpenRolesModule,
 }: {
   node: WorkflowFlowNode;
   roles?: WorkflowRole[];
+  formTabs?: FormTab[];
   onNodeTaskAssignment?: (
     nodeId: string,
     updates: {
@@ -1183,6 +1225,7 @@ function TaskAssignmentSection({
       time_limit_hours?: number | null;
     }
   ) => void;
+  onNodeDataChange?: (nodeId: string, updates: Partial<StateNodeData>) => void;
   onOpenRolesModule?: () => void;
 }) {
   const selectedRoleId = node.data.role_id || '';
@@ -1233,6 +1276,8 @@ function TaskAssignmentSection({
       role_id: role ? role.id : null,
       role_name: role ? role.name : null,
     });
+    const extra = (node.data.role_ids || []).filter((id) => id && id !== role?.id);
+    onNodeDataChange?.(node.id, { role_ids: [role?.id, ...extra].filter((id): id is string => Boolean(id)) });
     setMenuOpen(false);
   };
 
@@ -1459,6 +1504,155 @@ function TaskAssignmentSection({
             <option value="d">Days</option>
           </select>
         </div>
+      </div>
+
+      <div className="flex flex-col gap-1">
+        <label className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-gray-400">
+          Additional assignment role
+          <span className="group relative inline-flex items-center">
+            <Info className="h-3.5 w-3.5 cursor-default text-gray-400 transition-colors hover:text-gray-600" />
+            <span className="pointer-events-none absolute left-0 top-full z-50 mt-1 hidden w-64 rounded-md bg-black px-2.5 py-1.5 text-[11px] font-medium normal-case leading-snug text-white shadow-2xl group-hover:block border border-gray-700">
+              Optional second role. Assignees from every configured role receive the task. Role records choose the person, group, email, or record field.
+            </span>
+          </span>
+        </label>
+        <select
+          value={(node.data.role_ids || []).find((id) => id !== node.data.role_id) || ''}
+          onChange={(e) => {
+            const extra = e.target.value;
+            const primary = node.data.role_id || '';
+            const role_ids = [primary, extra].filter(Boolean);
+            onNodeDataChange?.(node.id, { role_ids });
+          }}
+          className="w-full rounded-md border border-gray-300 bg-white px-2 py-1 text-xs text-gray-800 focus:border-blue-500 focus:outline-none"
+        >
+          <option value="">None</option>
+          {roles.filter((r) => r.id !== node.data.role_id).map((r) => (
+            <option key={r.id} value={r.id}>{r.name}</option>
+          ))}
+        </select>
+      </div>
+
+      <label className="flex items-center gap-2 text-xs text-gray-700">
+        <input
+          type="checkbox"
+          checked={node.data.display_one !== false}
+          onChange={(e) => onNodeDataChange?.(node.id, { display_one: e.target.checked })}
+        />
+        Display One
+        <span className="group relative inline-flex items-center">
+          <Info className="h-3.5 w-3.5 cursor-default text-gray-400 transition-colors hover:text-gray-600" />
+          <span className="pointer-events-none absolute left-0 top-full z-50 mt-1 hidden w-64 rounded-md bg-black px-2.5 py-1.5 text-[11px] font-medium normal-case leading-snug text-white shadow-2xl group-hover:block border border-gray-700">
+            When only one option remains, show it if checked. The assignee still completes the task.
+          </span>
+        </span>
+      </label>
+
+      <div className="flex flex-col gap-1">
+        <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400">
+          Perform Accept Action
+        </label>
+        <select
+          value={node.data.accept_mode || 'any'}
+          onChange={(e) => onNodeDataChange?.(node.id, { accept_mode: e.target.value as 'any' | 'all' })}
+          className="w-full rounded-md border border-gray-300 bg-white px-2 py-1 text-xs text-gray-800 focus:border-blue-500 focus:outline-none"
+        >
+          <option value="any">When any assignment is accepted</option>
+          <option value="all">When all assignments are accepted</option>
+        </select>
+      </div>
+
+      {formTabs.length > 0 && (
+        <div className="flex flex-col gap-1">
+          <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400">
+            Application tab
+          </label>
+          <select
+            value={node.data.task_tab || ''}
+            onChange={(e) => onNodeDataChange?.(node.id, { task_tab: e.target.value || null })}
+            className="w-full rounded-md border border-gray-300 bg-white px-2 py-1 text-xs text-gray-800 focus:border-blue-500 focus:outline-none"
+          >
+            <option value="">Record form</option>
+            {formTabs.map((tab) => (
+              <option key={tab.id} value={tab.id}>{tab.label}</option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      <div className="flex flex-col gap-1">
+        <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400">
+          Notify role when the record leaves this task
+        </label>
+        <select
+          value={node.data.notify_role_id || ''}
+          onChange={(e) => onNodeDataChange?.(node.id, { notify_role_id: e.target.value || null })}
+          className="w-full rounded-md border border-gray-300 bg-white px-2 py-1 text-xs text-gray-800 focus:border-blue-500 focus:outline-none"
+        >
+          <option value="">None</option>
+          {roles.map((r) => (
+            <option key={r.id} value={r.id}>{r.name}</option>
+          ))}
+        </select>
+        <input
+          type="text"
+          value={node.data.notify_message || ''}
+          onChange={(e) => onNodeDataChange?.(node.id, { notify_message: e.target.value || null })}
+          placeholder="Optional notification message"
+          className="w-full rounded-md border border-gray-300 bg-white px-2 py-1 text-xs text-gray-800 placeholder:text-gray-400 focus:border-blue-500 focus:outline-none"
+        />
+      </div>
+    </div>
+  );
+}
+
+function ManualInputSection({
+  node,
+  edges,
+  onNodeDataChange,
+}: {
+  node: WorkflowFlowNode;
+  edges: WorkflowFlowEdge[];
+  onNodeDataChange?: (nodeId: string, updates: Partial<StateNodeData>) => void;
+}) {
+  const outgoing = edges.filter((e) => e.source === node.id || e.source === node.data.label);
+  return (
+    <div className="flex flex-col gap-2.5 border-t border-gray-100 pt-3">
+      <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-gray-400">
+        <ListChecks className="h-3.5 w-3.5 text-gray-500" />
+        Manual Input
+        <span className="group relative inline-flex items-center">
+          <Info className="h-3.5 w-3.5 cursor-default text-gray-400 transition-colors hover:text-gray-600" />
+          <span className="pointer-events-none absolute left-0 top-full z-50 mt-1 hidden w-64 rounded-md bg-black px-2.5 py-1.5 text-[11px] font-medium normal-case leading-snug text-white shadow-2xl group-hover:block border border-gray-700">
+            The current user chooses one outgoing option. Options come from the connection labels and Sequence. A Manual Input node usually precedes an Interaction node.
+          </span>
+        </span>
+      </div>
+      <label className="flex items-center gap-2 text-xs text-gray-700">
+        <input
+          type="checkbox"
+          checked={node.data.display_one !== false}
+          onChange={(e) => onNodeDataChange?.(node.id, { display_one: e.target.checked })}
+        />
+        Display One
+      </label>
+      <div className="flex flex-col gap-1">
+        <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400">
+          Options ({outgoing.length})
+        </span>
+        {outgoing.length === 0 ? (
+          <p className="text-xs text-gray-400">Draw more than one outgoing connection to create the choice list.</p>
+        ) : (
+          outgoing
+            .slice()
+            .sort((a, b) => (a.data?.sequence || 0) - (b.data?.sequence || 0))
+            .map((edge) => (
+              <div key={edge.id} className="flex items-center justify-between gap-2 text-xs text-gray-700">
+                <span className="truncate">{edge.data?.button_label || edge.data?.label || edge.data?.event}</span>
+                <span className="font-mono text-[10px] text-gray-400">Seq {edge.data?.sequence || '—'}</span>
+              </div>
+            ))
+        )}
       </div>
     </div>
   );

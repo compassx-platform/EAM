@@ -257,6 +257,37 @@ export function ActionInspector(p: ActionInspectorProps) {
             </div>
           </div>
 
+          {sourceNodeKind === 'task' && (
+            <div className="flex flex-col gap-1">
+              <label className="text-[10px] font-bold uppercase tracking-wider text-gray-500">
+                Line
+              </label>
+              <select
+                value={edge.data?.line_kind || 'positive'}
+                onChange={(e) => onEdgeDataChange?.(edge.id, { line_kind: e.target.value as 'positive' | 'negative' })}
+                className="w-full rounded-md border border-gray-300 bg-white px-2 py-1 text-xs font-medium text-gray-800 focus:border-blue-500 focus:outline-none cursor-pointer"
+              >
+                <option value="positive">Positive</option>
+                <option value="negative">Negative</option>
+              </select>
+            </div>
+          )}
+
+          {sourceNodeKind === 'manual' && (
+            <div className="flex flex-col gap-1">
+              <label className="text-[10px] font-bold uppercase tracking-wider text-gray-500">
+                Sequence
+              </label>
+              <input
+                type="number"
+                min="1"
+                value={edge.data?.sequence ?? ''}
+                onChange={(e) => onEdgeDataChange?.(edge.id, { sequence: e.target.value ? Number(e.target.value) : null })}
+                className="w-full rounded-md border border-gray-300 bg-white px-2 py-1 text-xs font-medium text-gray-800 focus:border-blue-500 focus:outline-none"
+              />
+            </div>
+          )}
+
           {/* 3. Action Description / Tooltip Prompt */}
           <div className="flex flex-col gap-1">
             <label className="text-[10px] font-bold uppercase tracking-wider text-gray-500">
