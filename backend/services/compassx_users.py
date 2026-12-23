@@ -61,7 +61,10 @@ def _get(path: str, token: str, workspace_slug: Optional[str]) -> Any:
     if response.status_code >= 400:
         detail = response.text.strip() or response.reason_phrase
         raise CompassxUserError(response.status_code, detail)
-    return response.json()
+    try:
+        return response.json()
+    except ValueError as exc:
+        raise CompassxUserError(502, "CompassX returned invalid JSON") from exc
 
 
 def fetch_current_user(token: str, workspace_slug: Optional[str]) -> dict[str, Any]:
@@ -79,6 +82,13 @@ def fetch_workspace_members(
     body = _get(f"/api/um/workspaces/{workspace_id}/members", token, workspace_slug)
     if not isinstance(body, list):
         raise CompassxUserError(502, "CompassX returned an unexpected member list")
+    return [row for row in body if isinstance(row, dict)]
+
+
+def fetch_my_groups(token: str, workspace_slug: Optional[str]) -> list[dict[str, Any]]:
+    body = _get("/api/um/auth/my-groups", token, workspace_slug)
+    if not isinstance(body, list):
+        raise CompassxUserError(502, "CompassX returned an unexpected group list")
     return [row for row in body if isinstance(row, dict)]
 
 

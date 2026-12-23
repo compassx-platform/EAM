@@ -4,11 +4,12 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from backend.database import get_db
 from backend.models.users import AppUser, AppRole, app_user_role
-from backend.models.person import Person
+from backend.models.person import Person, PersonGroupMember
 from backend.models.base import generate_uuid
 from backend.services.compassx_users import (
     CompassxUserError,
     actor_from_compassx,
+    fetch_my_groups,
     fetch_workspace_members,
     user_token_from_header,
 )
@@ -60,6 +61,64 @@ def _compassx_or_http(
         return actor_from_compassx(token, workspace_id, workspace_slug)
     except CompassxUserError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+def _person_group_names(db: Session, person_id: Optional[str]) -> List[str]:
+    if not person_id:
+        return []
+    return [
+        row.group_name
+        for row in db.query(PersonGroupMember)
+        .filter(PersonGroupMember.person_id == person_id)
+        .order_by(PersonGroupMember.group_name)
+        .all()
+    ]
+
+
+def _resolve_person(
+    db: Session,
+    person_id: Optional[str] = None,
+    email: Optional[str] = None,
+    actor_id: Optional[str] = None,
+) -> Optional[Person]:
+    if person_id:
+        person = db.query(Person).filter(Person.person_id == person_id).first()
+        if person:
+            return person
+    emails = []
+    for value in (email, actor_id):
+        if value and "@" in value:
+            emails.append(value.strip().lower())
+    for candidate in emails:
+        matches = db.query(Person).filter(Person.primary_email == candidate).all()
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            continue
+        person = db.query(Person).filter(Person.person_id == candidate.upper()).first()
+        if person:
+            return person
+    if actor_id:
+        return db.query(Person).filter(Person.person_id == actor_id.strip().upper()).first()
+    return None
+
+
+def _compassx_group_names(token: Optional[str], workspace_slug: Optional[str]) -> List[str]:
+    clean = user_token_from_header(token)
+    if not clean:
+        return []
+    try:
+        rows = fetch_my_groups(clean, workspace_slug)
+    except Exception:
+        return []
+    names = []
+    seen = set()
+    for row in rows:
+        name = str(row.get("name") or "").strip()
+        if name and name not in seen:
+            seen.add(name)
+            names.append(name)
+    return names
 
 
 @router.get("/users", response_model=List[UserResponse])
@@ -171,34 +230,49 @@ def get_current_actor(
         actor_id, roles, user = compassx
         if x_actor_role and x_actor_role not in roles:
             roles.append(x_actor_role)
+        email = user.get("email")
+        person = _resolve_person(db, email=email, actor_id=actor_id)
         return {
             "id": user.get("id"),
-            "email": user.get("email"),
+            "email": email,
             "actor_id": actor_id,
             "display_name": user.get("display_name") or actor_id,
-            "person_id": None,
+            "person_id": person.person_id if person else None,
+            "groups": _compassx_group_names(x_user_token, x_workspace_slug),
             "roles": roles,
             "active": user.get("status", "active") == "active",
         }
 
     actor_id = x_actor_id or "admin@compassx.io"
     user = db.query(AppUser).filter((AppUser.email == actor_id) | (AppUser.id == actor_id)).first()
-    
+
     if user:
         roles = [r.name for r in user.roles]
         if x_actor_role and x_actor_role not in roles:
             roles.append(x_actor_role)
+        person = _resolve_person(db, person_id=user.person_id, email=user.email, actor_id=actor_id)
+        person_id = person.person_id if person else user.person_id
         return {
+            "id": user.id,
+            "email": user.email,
             "actor_id": user.email,
             "display_name": user.display_name,
-            "person_id": user.person_id,
+            "person_id": person_id,
+            "groups": _person_group_names(db, person_id),
             "roles": roles,
             "active": user.active,
         }
-    
+
+    person = _resolve_person(db, email=actor_id if "@" in actor_id else None, actor_id=actor_id)
+    fallback_name = person.display_name if person else (
+        actor_id.split("@")[0].capitalize() if "@" in actor_id else actor_id
+    )
     return {
         "actor_id": actor_id,
-        "display_name": actor_id.split("@")[0].capitalize(),
+        "email": actor_id if "@" in actor_id else None,
+        "display_name": fallback_name,
+        "person_id": person.person_id if person else None,
+        "groups": _person_group_names(db, person.person_id if person else None),
         "roles": [x_actor_role] if x_actor_role else ["Admin"],
         "active": True,
     }

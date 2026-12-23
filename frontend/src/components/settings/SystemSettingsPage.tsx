@@ -21,6 +21,7 @@ import {
   Palette,
 } from 'lucide-react';
 import { api } from '../../api/client';
+import { getCompassxSession, subscribeCompassxUser } from '../../lib/compassxSession';
 import { StorageSettingsTab } from './StorageSettingsTab';
 
 export type SettingSection =
@@ -47,6 +48,13 @@ export function SystemSettingsPage({ initialTab = 'profile' }: SystemSettingsPag
 
   const [directoryUsers, setDirectoryUsers] = useState<Array<{ id: string; email: string; display_name: string }>>([]);
   const [directoryError, setDirectoryError] = useState<string | null>(null);
+  const [profile, setProfile] = useState<{
+    display_name: string;
+    email?: string | null;
+    groups: string[];
+  } | null>(null);
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [profileLoading, setProfileLoading] = useState(true);
 
   useEffect(() => {
     if (activeTab !== 'identity') return;
@@ -65,6 +73,53 @@ export function SystemSettingsPage({ initialTab = 'profile' }: SystemSettingsPag
       cancelled = true;
     };
   }, [activeTab]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let requestId = 0;
+
+    const loadProfile = () => {
+      if (window.parent !== window && !getCompassxSession()) {
+        setProfile(null);
+        setProfileError(null);
+        setProfileLoading(true);
+        return;
+      }
+      const current = ++requestId;
+      setProfileLoading(true);
+      api.getCurrentUser()
+        .then((user) => {
+          if (!cancelled && current === requestId) {
+            setProfile({
+              display_name: user.display_name,
+              email: user.email,
+              groups: Array.isArray(user.groups) ? user.groups : [],
+            });
+            setProfileError(null);
+          }
+        })
+        .catch((err: Error) => {
+          if (!cancelled && current === requestId) {
+            setProfile(null);
+            setProfileError(err.message || 'Could not load the signed-in user');
+          }
+        })
+        .finally(() => {
+          if (!cancelled && current === requestId) setProfileLoading(false);
+        });
+    };
+
+    loadProfile();
+    const unsubscribe = subscribeCompassxUser(loadProfile);
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, []);
+
+  const profileLabel = profile
+    ? [profile.display_name, profile.email ? `(${profile.email})` : ''].filter(Boolean).join(' ')
+    : '';
   // Helper for rendering secondary sidebar buttons
   const navItem = (id: SettingSection, label: string) => {
     const isActive = activeTab === id;
@@ -461,7 +516,7 @@ export function SystemSettingsPage({ initialTab = 'profile' }: SystemSettingsPag
             <div>
               <div className="mb-6 border-b border-gray-100 pb-4">
                 <h1 className="text-xl font-semibold text-gray-900">Profile</h1>
-                <p className="text-xs text-gray-500 mt-1">Manage your Databricks profile</p>
+                <p className="text-xs text-gray-500 mt-1">Signed-in user for this workspace</p>
               </div>
 
               <div className="space-y-0">
@@ -472,9 +527,15 @@ export function SystemSettingsPage({ initialTab = 'profile' }: SystemSettingsPag
                     <p className="text-[11px] text-gray-500 mt-0.5">Your display name</p>
                   </div>
                   <div className="md:col-span-8">
-                    <span className="text-xs font-medium text-gray-900">
-                      Vishalkumar Vora (vishalkumar.vora@jsw.in)
-                    </span>
+                    {profileLoading ? (
+                      <span className="text-xs text-gray-500">Loading profile…</span>
+                    ) : profileError ? (
+                      <span className="text-xs text-red-600">{profileError}</span>
+                    ) : (
+                      <span className="text-xs font-medium text-gray-900">
+                        {profileLabel || 'No signed-in user'}
+                      </span>
+                    )}
                   </div>
                 </div>
 
@@ -485,23 +546,22 @@ export function SystemSettingsPage({ initialTab = 'profile' }: SystemSettingsPag
                     <p className="text-[11px] text-gray-500 mt-0.5">Your group memberships</p>
                   </div>
                   <div className="md:col-span-8 flex flex-wrap gap-1.5">
-                    {[
-                      'admins',
-                      'Data Engineering',
-                      'Data Science Team',
-                      'DE_Read',
-                      'DE_Write',
-                      'Development_team',
-                      'users',
-                      'users-clone-2026-08-05-1613-UTC',
-                    ].map((grp) => (
-                      <span
-                        key={grp}
-                        className="rounded bg-gray-100 px-2 py-0.5 text-[11px] font-mono text-gray-700"
-                      >
-                        {grp}
-                      </span>
-                    ))}
+                    {profileLoading ? (
+                      <span className="text-xs text-gray-500">Loading groups…</span>
+                    ) : profileError ? (
+                      <span className="text-xs text-red-600">{profileError}</span>
+                    ) : profile && profile.groups.length > 0 ? (
+                      profile.groups.map((grp) => (
+                        <span
+                          key={grp}
+                          className="rounded bg-gray-100 px-2 py-0.5 text-[11px] font-mono text-gray-700"
+                        >
+                          {grp}
+                        </span>
+                      ))
+                    ) : (
+                      <span className="text-xs text-gray-500">No groups</span>
+                    )}
                   </div>
                 </div>
               </div>
@@ -610,7 +670,15 @@ export function SystemSettingsPage({ initialTab = 'profile' }: SystemSettingsPag
                     <p className="text-[11px] text-gray-500 mt-0.5">Workflow approval requests and assignment alerts</p>
                   </div>
                   <div className="md:col-span-8">
-                    <span className="text-xs font-medium text-emerald-700">Enabled for vishalkumar.vora@jsw.in</span>
+                    {profileLoading ? (
+                      <span className="text-xs text-gray-500">Loading notification recipient…</span>
+                    ) : profileError ? (
+                      <span className="text-xs text-red-600">{profileError}</span>
+                    ) : (
+                      <span className="text-xs font-medium text-gray-700">
+                        {profile?.email ? `Enabled for ${profile.email}` : 'Enabled for the signed-in user'}
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>

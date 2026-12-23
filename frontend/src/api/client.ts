@@ -141,6 +141,19 @@ export const api = {
     return request('/auth/users');
   },
 
+  getCurrentUser(): Promise<{
+    id?: string;
+    email?: string | null;
+    actor_id: string;
+    display_name: string;
+    person_id?: string | null;
+    groups?: string[];
+    roles: string[];
+    active: boolean;
+  }> {
+    return request('/auth/me');
+  },
+
   listWorkflows(entityType?: string): Promise<Workflow[]> {
     const q = entityType ? `?entity_type=${encodeURIComponent(entityType)}` : '';
     return request<Workflow[]>(`/workflows${q}`);

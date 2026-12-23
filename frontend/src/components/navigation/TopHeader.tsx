@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Search,
   Sparkles,
@@ -9,6 +9,8 @@ import {
   Check,
   ExternalLink,
 } from 'lucide-react';
+import { api } from '../../api/client';
+import { getCompassxSession, subscribeCompassxUser } from '../../lib/compassxSession';
 
 interface TopHeaderProps {
   onSearchClick?: () => void;
@@ -17,12 +19,49 @@ interface TopHeaderProps {
 export const TopHeader: React.FC<TopHeaderProps> = ({ onSearchClick }) => {
   const [envMenuOpen, setEnvMenuOpen] = useState(false);
   const [selectedEnv, setSelectedEnv] = useState('ENGD-INC-IP-ADB-01');
+  const [profileLabel, setProfileLabel] = useState('');
+  const [profileInitial, setProfileInitial] = useState('');
 
   const environments = [
     { id: 'ENGD-INC-IP-ADB-01', label: 'ENGD-INC-IP-ADB-01 (Production)' },
     { id: 'STAGING-EAM-02', label: 'STAGING-EAM-02 (Staging)' },
     { id: 'DEV-WORKFLOW-01', label: 'DEV-WORKFLOW-01 (Development)' },
   ];
+
+  useEffect(() => {
+    let cancelled = false;
+    let requestId = 0;
+
+    const loadProfile = () => {
+      if (window.parent !== window && !getCompassxSession()) {
+        setProfileLabel('');
+        setProfileInitial('');
+        return;
+      }
+      const current = ++requestId;
+      api.getCurrentUser()
+        .then((user) => {
+          if (cancelled || current !== requestId) return;
+          const label = [user.display_name, user.email ? `(${user.email})` : ''].filter(Boolean).join(' ');
+          setProfileLabel(label);
+          const initialSource = (user.display_name || user.email || user.actor_id || '').trim();
+          setProfileInitial(initialSource ? initialSource.charAt(0).toUpperCase() : '');
+        })
+        .catch(() => {
+          if (!cancelled && current === requestId) {
+            setProfileLabel('');
+            setProfileInitial('');
+          }
+        });
+    };
+
+    loadProfile();
+    const unsubscribe = subscribeCompassxUser(loadProfile);
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, []);
 
   return (
     <header className="flex h-11 w-full shrink-0 items-center justify-between border-b border-gray-200 bg-white px-3.5 select-none z-30">
@@ -122,12 +161,11 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ onSearchClick }) => {
           <Grid className="h-4 w-4" />
         </button>
 
-        {/* User Circle Avatar (Matches Databricks screenshot with initial 'V') */}
         <div
-          title="Vishalkumar Vora (vishalkumar.vora@jsw.in)"
+          title={profileLabel || 'Signed-in user'}
           className="flex h-7 w-7 items-center justify-center rounded-full bg-purple-700 text-xs font-bold text-white shadow-2xs cursor-pointer hover:opacity-90"
         >
-          V
+          {profileInitial || '·'}
         </div>
       </div>
     </header>
