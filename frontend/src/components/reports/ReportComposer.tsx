@@ -4,8 +4,16 @@ import 'react-grid-layout/css/styles.css';
 import 'react-resizable/css/styles.css';
 import { ArrowLeft, GripVertical, Loader2, Trash2 } from 'lucide-react';
 import { api } from '../../api/client';
-import { bodyRows, paginateBlocks, type PageOrientation, type PaperSize } from '../../lib/printPages';
-import type { EntityField, ReportBlock } from '../../types';
+import { headerHeight } from '../../lib/headerBoxes';
+import { headerChoices } from '../../lib/headerChoices';
+import { headerDesign } from '../../lib/headerDesign';
+import { exampleValues, fillFields, textFieldGroups, tickFields, type HeaderValues } from '../../lib/headerFields';
+import type { HeaderFit } from '../../lib/headerFit';
+import { bodyRows, HEADER_GAP_MM, MARGIN_MM, paginateBlocks, paperMm, type PageOrientation, type PaperSize } from '../../lib/printPages';
+import type { EntityField, HeaderDesign, ReportBlock } from '../../types';
+import { HeaderMeasure } from './HeaderBand';
+import { HeaderCanvas } from './HeaderCanvas';
+import { HeaderPanel } from './HeaderPanel';
 
 const ROW_PITCH = 48;
 
@@ -48,8 +56,11 @@ function compactBody(blocks: Array<ReportBlock & { x: number; y: number; w: numb
     .filter((block) => block.kind === 'header' || block.kind === 'footer')
     .map((block) => ({ start: block.y, end: block.y + block.h }))
     .sort((a, b) => a.start - b.start);
-  return blocks
-    .filter((block) => block.kind !== 'header' && block.kind !== 'footer')
+  const body = blocks.filter((block) => block.kind !== 'header' && block.kind !== 'footer');
+  // The grid writes its own rows back. Once it has, the body starts level with the header,
+  // and taking the header's height off a second time would swap rows on every redraw.
+  if (body.some((block) => cuts.some((cut) => block.y < cut.end && block.y + block.h > cut.start))) return body;
+  return body
     .map((block) => {
       const shift = cuts.filter((cut) => cut.end <= block.y).reduce((sum, cut) => sum + (cut.end - cut.start), 0);
       return { ...block, y: block.y - shift };
@@ -102,6 +113,12 @@ export function ReportComposer({ reportId, entityType, onBack }: ReportComposerP
   const [orientation, setOrientation] = useState<PageOrientation>('portrait');
   const [blocks, setBlocks] = useState<ReportBlock[]>([]);
   const [fields, setFields] = useState<EntityField[]>([]);
+  /** What the tick boxes of the header can show. */
+  const [choices, setChoices] = useState<Record<string, string[]>>({});
+  /** While the header is open, its settings take the place of the pieces. */
+  const [headerOpen, setHeaderOpen] = useState(false);
+  const [boxId, setBoxId] = useState<string | null>(null);
+  const [headerFit, setHeaderFit] = useState<HeaderFit>({});
   const [boundType, setBoundType] = useState(entityType);
   const [loading, setLoading] = useState(Boolean(reportId));
   const [saving, setSaving] = useState(false);
@@ -140,6 +157,15 @@ export function ReportComposer({ reportId, entityType, onBack }: ReportComposerP
   }, [reportId, entityType]);
 
   useEffect(() => {
+    if (fields.length === 0) return;
+    let alive = true;
+    headerChoices(boundType, fields)
+      .then((offered) => { if (alive) setChoices(offered); })
+      .catch(() => { if (alive) setError('The choices for the tick boxes could not be loaded.'); });
+    return () => { alive = false; };
+  }, [boundType, fields]);
+
+  useEffect(() => {
     const node = canvasRef.current;
     if (!node) return;
     const measure = () => setCanvasWidth(Math.max(node.clientWidth, 320));
@@ -160,10 +186,20 @@ export function ReportComposer({ reportId, entityType, onBack }: ReportComposerP
   const headers = chromeOf('header');
   const footers = chromeOf('footer');
   const body = compactBody(page);
+  const header = headers.length > 0 ? headerDesign(headers[0]) : null;
+  const headerMm = header ? headerHeight(header) : 0;
+  const contentMm = paperMm(paperSize, orientation).width - MARGIN_MM * 2;
   const pageBreaks = useMemo(() => {
-    const rows = bodyRows(paperSize, orientation, headers.length > 0, footers.length > 0);
+    const rows = bodyRows(paperSize, orientation, headers.length > 0, footers.length > 0, headerMm + HEADER_GAP_MM);
     return paginateBlocks(body, rows).breaks;
-  }, [body, paperSize, orientation, headers.length, footers.length]);
+  }, [body, paperSize, orientation, headers.length, footers.length, headerMm]);
+  const headerValues: HeaderValues = {
+    ...exampleValues(fields, choices),
+    report_name: name,
+    pages: String(pageBreaks.length + 1),
+  };
+  const headerLine = (header?.items || []).flatMap((box) => (box.kind === 'text' && box.text ? [fillFields(box.text, headerValues)] : []))
+    .join(' · ').replace(/\s+/g, ' ');
   const gridLayout: Layout = body.map((block) => ({
     i: block.id,
     x: block.x,
@@ -178,12 +214,22 @@ export function ReportComposer({ reportId, entityType, onBack }: ReportComposerP
     setBlocks((prev) => prev.map((block) => (block.id === id ? { ...block, ...patch } : block)));
   };
 
+  const changeHeader = (patch: Partial<HeaderDesign>) => {
+    if (header) update(headers[0].id, { design: { ...header, ...patch } });
+  };
+
+  const closeHeader = () => {
+    setHeaderOpen(false);
+    setBoxId(null);
+  };
+
   const nextSpot = (w: number, h: number) => {
     const bottom = page.reduce((max, block) => Math.max(max, block.y + block.h), 0);
     return { x: 0, y: bottom, w, h };
   };
 
   const addBlock = (block: Omit<ReportBlock, 'id' | 'x' | 'y' | 'w' | 'h'> & { w?: number; h?: number }) => {
+    if (block.kind === 'header') setHeaderOpen(true);
     if ((block.kind === 'header' || block.kind === 'footer') && blocks.some((item) => item.kind === block.kind)) return;
     const w = block.w ?? sizeFor(block.kind).w;
     const h = block.h ?? sizeFor(block.kind).h;
@@ -267,7 +313,27 @@ export function ReportComposer({ reportId, entityType, onBack }: ReportComposerP
       </div>
       {error && <p className="mx-5 mt-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{error}</p>}
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-hidden p-5 lg:grid-cols-[16rem_1fr]">
-        <aside className="overflow-auto rounded-xl border border-gray-200 bg-white p-3">
+        {headerOpen && header && (
+          <aside className="space-y-3 overflow-auto rounded-xl border border-gray-200 bg-white p-3">
+            <div className="flex items-center justify-between">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-gray-400">Header</p>
+              <button type="button" title="Back to the pieces" onClick={closeHeader} className="rounded-md border border-gray-200 px-2 py-1 text-[11px] text-gray-700 hover:bg-gray-50">Done</button>
+            </div>
+            <HeaderPanel
+              header={header}
+              contentMm={contentMm}
+              values={headerValues}
+              fit={headerFit}
+              textFields={textFieldGroups(fields)}
+              tickFields={tickFields(fields)}
+              selectedId={boxId}
+              onSelect={setBoxId}
+              onChange={changeHeader}
+              onError={setError}
+            />
+          </aside>
+        )}
+        <aside hidden={headerOpen && Boolean(header)} className="overflow-auto rounded-xl border border-gray-200 bg-white p-3">
           <div className="mb-3 space-y-2">
             <label className="block text-[11px] text-gray-500">
               Name
@@ -324,14 +390,42 @@ export function ReportComposer({ reportId, entityType, onBack }: ReportComposerP
         </aside>
         <section className="overflow-auto rounded-xl border border-gray-200 bg-gray-50 p-6">
           <div ref={canvasRef} className="relative mx-auto min-h-[640px] max-w-[720px] bg-white p-4 shadow-sm">
-            {headers.map((block) => (
-              <ChromeBand key={block.id} label="Header" block={block} onChange={(patch) => update(block.id, patch)} onRemove={() => setBlocks((prev) => prev.filter((item) => item.id !== block.id))} />
-            ))}
-            <div className="relative">
+            {header && (
+              <div className="mb-3">
+                <div className="mb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wide text-gray-400">
+                  <span>Header · every page</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      closeHeader();
+                      setBlocks((prev) => prev.filter((item) => item.kind !== 'header'));
+                    }}
+                    className="text-gray-300 hover:text-red-600"
+                    title="Remove"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <div onPointerDownCapture={() => setHeaderOpen(true)} onFocusCapture={() => setHeaderOpen(true)}>
+                  <HeaderCanvas
+                    header={header}
+                    values={headerValues}
+                    fit={headerFit}
+                    widthMm={contentMm}
+                    widthPx={canvasWidth - 32}
+                    selectedId={boxId}
+                    onSelect={setBoxId}
+                    onChange={(items) => changeHeader({ items })}
+                  />
+                </div>
+                <HeaderMeasure header={header} values={headerValues} widthMm={contentMm} onFit={setHeaderFit} />
+              </div>
+            )}
+            <div className="relative" onPointerDown={closeHeader}>
             {pageBreaks.map((row, index) => (
               <div key={row} className="pointer-events-none absolute left-0 right-0 z-10" style={{ top: row * ROW_PITCH }}>
                 <div className="border-t border-dashed border-gray-400" />
-                <p className="truncate bg-white/90 px-1 text-[10px] text-gray-500">Page {index + 2} · {bandLine(headers[0]) || 'Header'} · {bandLine(footers[0]) || 'Footer'}</p>
+                <p className="truncate bg-white/90 px-1 text-[10px] text-gray-500">Page {index + 2} · {headerLine || 'Header'} · {bandLine(footers[0]) || 'Footer'}</p>
               </div>
             ))}
             <GridLayout

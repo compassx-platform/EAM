@@ -8,6 +8,7 @@ from backend.database import get_db
 from backend.models.entity_type import EntityTypeDefinition
 from backend.models.field_registry import EntityField
 from backend.models.report import ReportLayout
+from backend.services.report_header import HeaderDesignError, HeaderDesignIn, clean_design, without_images
 
 router = APIRouter(prefix="/reports", tags=["Reports"])
 
@@ -32,6 +33,7 @@ class ReportBlockIn(BaseModel):
     headers: Optional[List[str]] = None
     row_count: Optional[int] = None
     page_break: Optional[bool] = None
+    design: Optional[HeaderDesignIn] = None
 
 
 class ReportWrite(BaseModel):
@@ -82,7 +84,7 @@ def _geometry(block: ReportBlockIn, fallback_y: int, fallback_h: int):
 
 def _clean_blocks(db: Session, entity_type: str, blocks: List[ReportBlockIn]) -> list:
     known = {
-        row.field_name
+        row.field_name: row.field_type
         for row in db.query(EntityField).filter(EntityField.entity_type == entity_type).all()
     }
     cleaned = []
@@ -107,6 +109,11 @@ def _clean_blocks(db: Session, entity_type: str, blocks: List[ReportBlockIn]) ->
             item["text"] = text
             if kind == "section":
                 item["page_break"] = bool(block.page_break)
+        elif kind == "header" and block.design:
+            try:
+                item["design"] = clean_design(block.design, known)
+            except HeaderDesignError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
         elif kind in ("header", "footer"):
             text = (block.text or "").strip()
             left = (block.left or "").strip()
@@ -187,7 +194,7 @@ def list_reports(entity_type: Optional[str] = Query(None), db: Session = Depends
     if entity_type:
         query = query.filter(ReportLayout.entity_type == _entity_key(entity_type))
     rows = query.order_by(ReportLayout.entity_type, ReportLayout.name).all()
-    return [row.to_dict() for row in rows]
+    return [{**row.to_dict(), "blocks": without_images(row.blocks or [])} for row in rows]
 
 
 @router.get("/{report_id}")

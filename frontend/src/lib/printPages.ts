@@ -7,6 +7,9 @@ export type PageOrientation = 'portrait' | 'landscape';
 export const MARGIN_MM = 12;
 const FOOTER_MM = 10;
 const HEADER_BAND_MM = 22;
+/** The space between a free-form header and the report. */
+export const HEADER_GAP_MM = 3.2;
+export const PX_PER_MM = 96 / 25.4;
 const FOOTER_BAND_MM = 18;
 /** One composer row, in millimetres, so a page edge lines up with the grid. */
 export const ROW_MM = 8;
@@ -22,9 +25,10 @@ export function paperMm(size: PaperSize, orientation: PageOrientation): PaperMm 
   return orientation === 'landscape' ? { width: base.height, height: base.width } : base;
 }
 
-export function bodyRows(size: PaperSize, orientation: PageOrientation, hasHeader: boolean, hasFooter = false): number {
+/** A header taller than the usual band leaves fewer rows for the body. */
+export function bodyRows(size: PaperSize, orientation: PageOrientation, hasHeader: boolean, hasFooter = false, headerMm = 0): number {
   const sheet = paperMm(size, orientation);
-  const header = hasHeader ? HEADER_BAND_MM : 0;
+  const header = hasHeader ? Math.max(HEADER_BAND_MM, headerMm) : 0;
   const footer = hasFooter ? FOOTER_BAND_MM : FOOTER_MM;
   const inner = sheet.height - MARGIN_MM * 2 - header - footer;
   return Math.max(4, Math.floor(inner / ROW_MM));

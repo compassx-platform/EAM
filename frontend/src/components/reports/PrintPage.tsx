@@ -1,10 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Printer } from 'lucide-react';
 import { api } from '../../api/client';
+import { useCompassxProfile } from '../../lib/compassxSession';
+import { headerHeight } from '../../lib/headerBoxes';
+import { headerChoices } from '../../lib/headerChoices';
+import { fillFields, printDate, type HeaderValues } from '../../lib/headerFields';
+import type { HeaderFit } from '../../lib/headerFit';
+import { linkedNames, recordHeaderValues } from '../../lib/headerRecord';
+import { recordTitle } from '../../lib/recordTitle';
 import { navigate } from '../../lib/router';
 import { printPieces } from '../../lib/printValue';
-import { bodyRows, MARGIN_MM, paginateBlocks, paperMm, ROW_MM, type PageOrientation, type PaperSize } from '../../lib/printPages';
+import { bodyRows, HEADER_GAP_MM, MARGIN_MM, paginateBlocks, paperMm, ROW_MM, type PageOrientation, type PaperSize } from '../../lib/printPages';
 import type { EntityField, EntityRecord, ReportBlock, ReportLayout, ResolvedList } from '../../types';
+import { HeaderBand, HeaderMeasure } from './HeaderBand';
 
 interface PrintPageProps {
   entityType: string;
@@ -46,11 +54,31 @@ function FieldBlock({ label, value }: { label: string; value: unknown }) {
   );
 }
 
+const designOf = (layout: ReportLayout | null) => layout?.blocks.find((block) => block.kind === 'header')?.design;
+
+/**
+ * Inside the CompassX portal, the person comes from the portal and nowhere else, so a
+ * late sign-in never prints another name. On its own, EAM asks its own server.
+ */
+async function localUserName(): Promise<string> {
+  if (window.parent !== window) return '';
+  const user = await api.getCurrentUser().catch(() => null);
+  return user?.display_name || user?.actor_id || '';
+}
+
 export function PrintPage({ entityType, recordId, reportId }: PrintPageProps) {
+  const profile = useCompassxProfile();
+  const [localName, setLocalName] = useState('');
   const [layout, setLayout] = useState<ReportLayout | null>(null);
   const [record, setRecord] = useState<EntityRecord | null>(null);
   const [fields, setFields] = useState<EntityField[]>([]);
   const [lists, setLists] = useState<Record<string, ResolvedList>>({});
+  /** What the tick boxes of the header can show. */
+  const [choices, setChoices] = useState<Record<string, string[]>>({});
+  /** The names behind the ids of the linked records that the header prints. */
+  const [names, setNames] = useState<Record<string, string>>({});
+  /** Which words of the header print smaller. Null until the header has been measured. */
+  const [headerFit, setHeaderFit] = useState<HeaderFit | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pageIndex, setPageIndex] = useState(0);
   const [frameWidth, setFrameWidth] = useState(720);
@@ -69,6 +97,18 @@ export function PrintPage({ entityType, recordId, reportId }: PrintPageProps) {
         if (report.entity_type !== entityType) {
           setError('This print view belongs to a different entity.');
           return;
+        }
+        const design = designOf(report);
+        if (design) {
+          const [linked, userName, offered] = await Promise.all([
+            linkedNames(design, registry, loaded.entity),
+            localUserName(),
+            design.items.some((box) => box.kind === 'ticks') ? headerChoices(entityType, registry) : {},
+          ]);
+          if (!alive) return;
+          setNames(linked);
+          setLocalName(userName);
+          setChoices(offered);
         }
         setLayout(report);
         setRecord(loaded.entity);
@@ -102,14 +142,16 @@ export function PrintPage({ entityType, recordId, reportId }: PrintPageProps) {
     if (!list) return [];
     return list.items.map((item) => typeof item === 'string' ? item : item.label).filter(Boolean);
   };
+  const design = designOf(layout);
+  const measured = headerFit !== null;
   const plan = useMemo(() => {
-    if (!layout) return null;
+    if (!layout || (design && !measured)) return null;
     const size: PaperSize = layout.paper_size === 'letter' ? 'letter' : 'a4';
     const direction: PageOrientation = layout.orientation === 'landscape' ? 'landscape' : 'portrait';
     const placed = placedBlocks(layout.blocks);
     const headers = placed.filter((block) => block.kind === 'header');
     const footers = placed.filter((block) => block.kind === 'footer');
-    const rows = bodyRows(size, direction, headers.length > 0, footers.length > 0);
+    const rows = bodyRows(size, direction, headers.length > 0, footers.length > 0, design ? headerHeight(design) + HEADER_GAP_MM : 0);
     return {
       size,
       direction,
@@ -118,7 +160,21 @@ export function PrintPage({ entityType, recordId, reportId }: PrintPageProps) {
       mm: paperMm(size, direction),
       ...paginateBlocks(placed, rows),
     };
-  }, [layout]);
+  }, [layout, design, measured]);
+
+  const headerValues: HeaderValues = {
+    report_name: layout?.name || '',
+    record_number: record?.id || '',
+    record_title: recordTitle(record) || '',
+    record_status: record?.status || '',
+    print_date: printDate(),
+    printed_by: profile?.displayName || profile?.email || localName,
+    ...recordHeaderValues(fields, record, choices, names),
+    page: '',
+    pages: String(plan?.pages.length ?? ''),
+  };
+  const cutTexts = (design?.items || []).filter((box) => headerFit?.[box.id]?.cut)
+    .map((box) => (box.kind === 'ticks' ? labelFor(box.field_name || '') : fillFields(box.text || '', headerValues).replace(/\s+/g, ' ').slice(0, 40)));
 
   useEffect(() => {
     setPageIndex(0);
@@ -271,7 +327,20 @@ export function PrintPage({ entityType, recordId, reportId }: PrintPageProps) {
       </div>
       <main ref={frameRef} className="mx-auto my-6 w-full max-w-[840px] px-4 print:my-0 print:max-w-none print:px-0">
         {error && <p className="text-sm text-red-700">{error}</p>}
-        {!error && !layout && <p className="text-sm text-gray-500">Preparing the page…</p>}
+        {!error && !plan && <p className="text-sm text-gray-500">Preparing the page…</p>}
+        {layout && design && (
+          <HeaderMeasure
+            header={design}
+            values={headerValues}
+            widthMm={paperMm(layout.paper_size === 'letter' ? 'letter' : 'a4', layout.orientation === 'landscape' ? 'landscape' : 'portrait').width - MARGIN_MM * 2}
+            onFit={setHeaderFit}
+          />
+        )}
+        {cutTexts.length > 0 && (
+          <p role="alert" className="no-print mb-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+            Too long for its box in the header, so the end is cut: {cutTexts.map((text) => `“${text}…”`).join(', ')}. Make the box larger in the print view.
+          </p>
+        )}
         {layout && plan && plan.pages.map((slice, index) => {
           const natural = plan.mm.width * (96 / 25.4);
           const scale = Math.min(1, frameWidth / natural);
@@ -282,7 +351,11 @@ export function PrintPage({ entityType, recordId, reportId }: PrintPageProps) {
                 className="sheet absolute left-0 top-0 bg-white shadow-sm print:shadow-none"
                 style={{ width: `${plan.mm.width}mm`, height: `${plan.mm.height}mm`, padding: `${MARGIN_MM}mm`, transform: `scale(${scale})` }}
               >
-                {plan.headers.map((block) => (
+                {plan.headers.map((block) => block.design ? (
+                  <div key={block.id} className="shrink-0" style={{ marginBottom: `${HEADER_GAP_MM}mm` }}>
+                    <HeaderBand header={block.design} values={{ ...headerValues, page: String(index + 1) }} fit={headerFit ?? undefined} />
+                  </div>
+                ) : (
                   <div key={block.id} className="mb-3">{renderBlock(block)}</div>
                 ))}
                 <div className="grid flex-1 grid-cols-12 content-start gap-x-3" style={{ gridAutoRows: `${ROW_MM}mm` }}>

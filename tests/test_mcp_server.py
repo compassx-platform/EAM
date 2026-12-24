@@ -14,6 +14,8 @@ Validates:
    groups and member sequence assignments.
 """
 
+import base64
+
 import pytest
 from backend.mcp_server.server import mcp, create_mcp_server
 from backend.mcp_server.context import set_current_actor, get_current_actor
@@ -664,6 +666,38 @@ def test_mcp_asset_hierarchy_tools(test_db):
     assert del_sub_loc["success"] is True
     del_main_loc = location_delete(site_id="BEDFORD", location_id="MCP_TEST_WAREHOUSE")
     assert del_main_loc["success"] is True
+
+
+def test_mcp_header_design_keeps_its_logo():
+    """An agent can move the logo of a header without ever seeing or sending the image."""
+    from backend.mcp_server.context import get_db_session
+    from backend.mcp_server.tools.reports import reports_delete, reports_get, reports_save
+    from backend.models.report import ReportLayout
+
+    logo = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"0" * 32).decode()
+    place = {"x": 0, "y": 0, "w": 20, "h": 10}
+    design = {"height_mm": 30, "items": [{"id": "logo", "kind": "image", "image": logo, "image_name": "logo.png", **place}]}
+    header = {"id": "band", "kind": "header", "design": design}
+    saved = reports_save(entity_type="workorder", name="MCP header", blocks=[header])
+    assert saved["success"] is True, saved
+    report_id = saved["report"]["id"]
+
+    block = reports_get(report_id)["report"]["blocks"][0]
+    box = block["design"]["items"][0]
+    assert box["has_image"] is True
+    assert "image" not in box
+
+    moved = reports_save(entity_type="workorder", name="MCP header", report_id=report_id,
+                         blocks=[{**block, "design": {**block["design"], "items": [{**box, "x": 70}]}}])
+    assert moved["success"] is True, moved
+    with get_db_session() as db:
+        stored = db.query(ReportLayout).filter(ReportLayout.id == report_id).first().blocks[0]["design"]["items"][0]
+    assert (stored["x"], stored["image"], stored["image_name"]) == (70, logo, "logo.png")
+
+    wrong = reports_save(entity_type="workorder", name="MCP header", blocks=[{**block}])
+    assert wrong["success"] is False
+    assert "PNG, JPG, or WebP" in wrong["error"]
+    assert reports_delete(report_id)["success"] is True
 
 
 def test_mcp_print_views_and_entity_checks():

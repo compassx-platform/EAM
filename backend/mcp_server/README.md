@@ -111,7 +111,7 @@ The server registers 136 specialized tools across the platform modules:
 ### 8. Print views (`reports_*`)
 - `reports_list`: List print views, optionally for one entity.
 - `reports_get`: Open one print view, including paper size, orientation, and blocks.
-- `reports_save`: Create or update a print view. A4 or Letter, portrait or landscape. Header and footer blocks repeat on every page. A section can start on a new page.
+- `reports_save`: Create or update a print view. A4 or Letter, portrait or landscape. Header and footer blocks repeat on every page, and a header can have a free-form design. A section can start on a new page.
 - `reports_delete`: Delete a print view.
 
 ### 9. Bulk load (`*_bulk_create`, `*_bulk_update`)

@@ -593,6 +593,8 @@ export interface ReportBlock {
   row_count?: number | null;
   /** A section starts on a fresh page. */
   page_break?: boolean | null;
+  /** A header with a free-form design. Without one it prints left, text, and right in three cells. */
+  design?: HeaderDesign | null;
 }
 
 export interface ReportLayout {
@@ -604,6 +606,53 @@ export interface ReportLayout {
   orientation?: 'portrait' | 'landscape';
   blocks: ReportBlock[];
   updated_at?: string | null;
+}
+
+export type HeaderLineStyle = 'thin' | 'thick' | 'double';
+
+/** What a box of the header holds. */
+export interface HeaderContent {
+  align: 'left' | 'center' | 'right';
+  text?: string;
+  font_pt?: number;
+  bold?: boolean;
+  /** The image itself, as a data URL. */
+  image?: string;
+  image_name?: string;
+}
+
+/** Left and width are percents, so one design fits every paper. Top and height are millimetres. */
+export interface HeaderBoxPlace {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** How a line looks. Without a color it is dark gray. */
+export interface HeaderLine {
+  line_style: HeaderLineStyle;
+  line_color?: string;
+}
+
+/** Boxes are drawn in the order they are kept, so a later box covers an earlier one. */
+export interface HeaderBox extends HeaderContent, HeaderBoxPlace, HeaderLine {
+  id: string;
+  /** A block is only a color or a line. Ticks print the choices of a field. */
+  kind: 'text' | 'image' | 'block' | 'ticks';
+  line: 'none' | 'around' | 'above' | 'below' | 'left' | 'right';
+  /** The color of the words. */
+  color?: string;
+  fill?: string;
+  field_name?: string;
+  columns?: number;
+  tick_side?: 'left' | 'right';
+}
+
+export interface HeaderDesign extends HeaderLine {
+  lines: 'none' | 'below' | 'box';
+  height_mm: number;
+  items: HeaderBox[];
 }
 
 export type ListKind = 'options' | 'checklist';

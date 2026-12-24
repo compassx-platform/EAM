@@ -241,6 +241,7 @@ As an AI agent, you can perform actions ON BEHALF OF USERS across core applicati
 9. Print views (tools starting with 'reports_'):
    - List, open, save, and delete a paged print view for an entity.
    - Paper is A4 or Letter, portrait or landscape. The header and footer repeat on every page.
+   - A header can have a free-form design with images, colors, fields of the record, and tick boxes.
 
 10. Bulk load (tools ending with '_bulk_create' or '_bulk_update'):
    - Load or update many assets, locations, people, or entity records in one call.
