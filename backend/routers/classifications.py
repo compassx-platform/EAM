@@ -136,7 +136,11 @@ def _get_all_attributes_for_classification(db: Session, classstructure_id: str) 
 
     # Traverse ancestors upwards
     current_id: Optional[str] = target_cls.parent_classstructure_id
+    seen = {classstructure_id}
     while current_id:
+        if current_id in seen:
+            break
+        seen.add(current_id)
         curr_cls = db.query(Classification).filter(Classification.classstructure_id == current_id).first()
         if not curr_cls:
             break

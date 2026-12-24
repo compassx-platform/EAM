@@ -45,6 +45,8 @@ import type {
 } from '../../types';
 import { InfoTooltip } from '../people/InfoTooltip';
 import { InstanceSpecificationsInspector } from './InstanceSpecificationsInspector';
+import { CsvActions } from '../common/CsvActions';
+import { filterDrilldownTree } from '../../lib/treeSearch';
 
 // Helper for status badge styling
 const getStatusBadge = (status: string) => {
@@ -299,6 +301,31 @@ export const AssetDrilldownView: React.FC = () => {
     [search]
   );
 
+  const visibleSites = useMemo(
+    () => filterDrilldownTree(drilldownData, search),
+    [drilldownData, search]
+  );
+
+  useEffect(() => {
+    if (!search.trim()) return;
+    const all = new Set<string>();
+    visibleSites.forEach((site) => {
+      all.add(`site:${site.site_id}`);
+      const addLoc = (loc: DrilldownLocation) => {
+        all.add(`loc:${site.site_id}:${loc.location_id}`);
+        loc.children_locations?.forEach(addLoc);
+        loc.assets?.forEach(addAsset);
+      };
+      const addAsset = (ast: DrilldownAsset) => {
+        all.add(`asset:${site.site_id}:${ast.asset_id}`);
+        ast.children?.forEach(addAsset);
+      };
+      site.locations_tree.forEach(addLoc);
+      site.unassigned_assets.forEach(addAsset);
+    });
+    setExpandedKeys(all);
+  }, [search, visibleSites]);
+
   return (
     <div className="flex h-full w-full flex-col min-h-0 overflow-hidden bg-slate-50/50">
       {/* Action Toolbar */}
@@ -381,6 +408,7 @@ export const AssetDrilldownView: React.FC = () => {
 
         {/* Action Buttons */}
         <div className="flex items-center gap-2">
+          <CsvActions dataset="hierarchy" onImported={fetchData} />
           <button
             onClick={() => {
               setLocationModalMode('create');
@@ -445,9 +473,17 @@ export const AssetDrilldownView: React.FC = () => {
                 No sites, locations, or assets match the selected criteria. Create a location or asset to begin building the hierarchy.
               </p>
             </div>
+          ) : visibleSites.length === 0 ? (
+            <div className="flex h-64 flex-col items-center justify-center text-center p-6">
+              <FolderTree className="h-10 w-10 text-gray-300 mb-2" />
+              <p className="text-sm font-semibold text-gray-700">No matching hierarchy</p>
+              <p className="text-xs text-gray-500 max-w-sm mt-1">
+                No sites, locations, or assets match your search.
+              </p>
+            </div>
           ) : (
             <div className="space-y-4">
-              {drilldownData.map((site) => (
+              {visibleSites.map((site) => (
                 <SiteTreeNode
                   key={site.site_id}
                   site={site}
@@ -688,7 +724,9 @@ const SiteTreeNode: React.FC<SiteTreeNodeProps> = ({
         <div className="border-t border-gray-100 bg-slate-50/30 p-2 pl-4 space-y-1">
           {site.locations_tree.length === 0 && site.unassigned_assets.length === 0 ? (
             <div className="py-2 text-center text-xs text-gray-400 italic">
-              No locations or assets registered in this site yet.
+              {search.trim()
+                ? 'No matching locations or assets in this site.'
+                : 'No locations or assets registered in this site yet.'}
             </div>
           ) : (
             <>
@@ -964,9 +1002,11 @@ const AssetTreeNode: React.FC<AssetTreeNodeProps> = ({
   const assetMatched =
     isMatch(asset.asset_id) ||
     isMatch(asset.name) ||
+    isMatch(asset.description) ||
     isMatch(asset.serial_num) ||
     isMatch(asset.manufacturer) ||
-    isMatch(asset.model);
+    isMatch(asset.model) ||
+    isMatch(asset.item_num);
 
   const statusBadge = getStatusBadge(asset.status);
   const priorityBadge = getPriorityBadge(asset.priority);

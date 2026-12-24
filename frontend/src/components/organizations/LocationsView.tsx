@@ -20,6 +20,7 @@ import { api } from '../../api/client';
 import type { Location, Site, Organization, LocationType, LocationStatus, FailureNode } from '../../types';
 import { InfoTooltip } from '../people/InfoTooltip';
 import { InstanceSpecificationsInspector } from './InstanceSpecificationsInspector';
+import { CsvActions } from '../common/CsvActions';
 
 interface LocationsViewProps {
   onNavigateToHierarchy?: () => void;
@@ -170,6 +171,7 @@ export const LocationsView: React.FC<LocationsViewProps> = ({ onNavigateToHierar
 
         {/* Action Buttons */}
         <div className="flex items-center gap-2">
+          <CsvActions dataset="locations" onImported={fetchLocations} />
           {onNavigateToHierarchy && (
             <button
               onClick={onNavigateToHierarchy}

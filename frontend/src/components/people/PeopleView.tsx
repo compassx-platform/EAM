@@ -4,6 +4,7 @@ import { api } from '../../api/client';
 import type { Person } from '../../types';
 import { navigate } from '../../lib/router';
 import { InfoTooltip } from './InfoTooltip';
+import { CsvActions } from '../common/CsvActions';
 
 interface PeopleViewProps {
   onSelectPerson?: (personId: string) => void;
@@ -99,6 +100,8 @@ export const PeopleView: React.FC<PeopleViewProps> = ({ onSelectPerson }) => {
               <span>Roles</span>
             </button>
           </div>
+
+          <CsvActions dataset="persons" onImported={() => fetchPersons(true)} />
 
           <button
             type="button"

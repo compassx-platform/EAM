@@ -37,6 +37,7 @@ import type {
   AttributeInstancesSearchResult,
 } from '../../types';
 import { InfoTooltip } from '../people/InfoTooltip';
+import { CsvActions } from '../common/CsvActions';
 
 interface ClassificationsViewProps {
   onNavigateToAsset?: (siteId: string, assetId: string) => void;
@@ -58,6 +59,30 @@ const getDataTypeBadge = (type: SpecDataType | string) => {
     default:
       return { bg: 'bg-gray-100 text-gray-600 border-gray-200', label: type || 'ALN' };
   }
+};
+
+const classificationNodeMatches = (node: ClassificationTreeNode, query: string) => {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  return [node.classification_id, node.description].some((text) =>
+    (text || '').toLowerCase().includes(q)
+  );
+};
+
+const filterClassificationTree = (
+  nodes: ClassificationTreeNode[],
+  query: string
+): ClassificationTreeNode[] => {
+  const q = query.trim();
+  if (!q) return nodes;
+  const next: ClassificationTreeNode[] = [];
+  for (const node of nodes) {
+    const children = filterClassificationTree(node.children || [], q);
+    if (classificationNodeMatches(node, q) || children.length > 0) {
+      next.push({ ...node, children });
+    }
+  }
+  return next;
 };
 
 const STANDARD_SECTIONS = [
@@ -321,6 +346,26 @@ export const ClassificationsView: React.FC<ClassificationsViewProps> = ({
     return (text || '').toLowerCase().includes(search.trim().toLowerCase());
   };
 
+  const visibleTreeNodes = useMemo(
+    () => filterClassificationTree(treeNodes, search),
+    [treeNodes, search]
+  );
+
+  useEffect(() => {
+    if (!search.trim()) return;
+    setExpandedKeys((prev) => {
+      const next = new Set(prev);
+      const collect = (nodes: ClassificationTreeNode[]) => {
+        for (const node of nodes) {
+          next.add(node.classstructure_id);
+          if (node.children && node.children.length > 0) collect(node.children);
+        }
+      };
+      collect(visibleTreeNodes);
+      return next;
+    });
+  }, [search, visibleTreeNodes]);
+
   // Grouped attributes by section for selected classification
   const groupedAttributes = useMemo(() => {
     if (!selectedClassification?.all_attributes) return {};
@@ -417,6 +462,9 @@ export const ClassificationsView: React.FC<ClassificationsViewProps> = ({
 
         {/* Global Action */}
         <div className="flex items-center gap-2">
+          {activeTab === 'taxonomy' && (
+            <CsvActions dataset="classifications" onImported={fetchData} />
+          )}
           {activeTab === 'taxonomy' && (
             <button
               type="button"
@@ -531,8 +579,12 @@ export const ClassificationsView: React.FC<ClassificationsViewProps> = ({
                 <div className="p-4 text-center text-xs text-gray-400">
                   No classifications found.
                 </div>
+              ) : visibleTreeNodes.length === 0 ? (
+                <div className="p-4 text-center text-xs text-gray-400">
+                  No classifications match your search.
+                </div>
               ) : (
-                treeNodes.map((node) => (
+                visibleTreeNodes.map((node) => (
                   <ClassificationTreeNodeItem
                     key={node.classstructure_id}
                     node={node}
@@ -1504,8 +1556,7 @@ const ClassificationTreeNodeItem: React.FC<ClassificationTreeNodeItemProps> = ({
 
   const matched =
     isMatch(node.classification_id) ||
-    isMatch(node.description) ||
-    isMatch(node.hierarchy_path);
+    isMatch(node.description);
 
   return (
     <div>

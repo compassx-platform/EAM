@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Check, ChevronRight, ListTree, Search, X } from 'lucide-react';
 import { api } from '../../api/client';
 import type { Asset, DrilldownAsset, DrilldownLocation, DrilldownSite } from '../../types';
+import { filterDrilldownTree } from '../../lib/treeSearch';
 
 export interface AssetSelection {
   asset_id: string;
@@ -362,7 +363,7 @@ function HierarchySheet({
 
   const chosen = new Set(picked.map((row) => `${row.site_id}:${row.asset_id}`));
   const q = filter.trim().toLowerCase();
-  const visible = q ? tree.map((site) => filterSite(site, q)).filter((site): site is DrilldownSite => Boolean(site)) : tree;
+  const visible = q ? filterDrilldownTree(tree, q) : tree;
 
   return createPortal(
     <div className="fixed inset-0 z-[80] flex justify-end bg-black/30">
@@ -391,7 +392,11 @@ function HierarchySheet({
         <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
           {error && <p className="px-2 py-2 text-xs text-red-600">{error}</p>}
           {!error && !loaded && <p className="px-2 py-2 text-xs text-gray-400">Loading hierarchy…</p>}
-          {!error && loaded && visible.length === 0 && <p className="px-2 py-2 text-xs text-gray-400">No assets in this hierarchy</p>}
+          {!error && loaded && visible.length === 0 && (
+            <p className="px-2 py-2 text-xs text-gray-400">
+              {q ? 'No assets match your search' : 'No assets in this hierarchy'}
+            </p>
+          )}
           {visible.map((site) => (
             <div key={site.site_id} className="mb-2">
               <p className="px-2 py-1 text-[11px] font-semibold uppercase tracking-wide text-gray-500">{site.site_name || site.site_id}</p>
@@ -420,47 +425,6 @@ function HierarchySheet({
     </div>,
     document.body,
   );
-}
-
-function filterSite(site: DrilldownSite, q: string): DrilldownSite | null {
-  const locations = site.locations_tree
-    .map((location) => filterLocation(location, q))
-    .filter((location): location is DrilldownLocation => Boolean(location));
-  const unassigned = site.unassigned_assets
-    .map((asset) => filterAsset(asset, q))
-    .filter((asset): asset is DrilldownAsset => Boolean(asset));
-  const self = `${site.site_id} ${site.site_name || ''}`.toLowerCase().includes(q);
-  if (!self && locations.length === 0 && unassigned.length === 0) return null;
-  return {
-    ...site,
-    locations_tree: self && locations.length === 0 ? site.locations_tree : locations,
-    unassigned_assets: self && unassigned.length === 0 ? site.unassigned_assets : unassigned,
-  };
-}
-
-function filterLocation(location: DrilldownLocation, q: string): DrilldownLocation | null {
-  const assets = (location.assets || [])
-    .map((asset) => filterAsset(asset, q))
-    .filter((asset): asset is DrilldownAsset => Boolean(asset));
-  const children = (location.children_locations || [])
-    .map((child) => filterLocation(child, q))
-    .filter((child): child is DrilldownLocation => Boolean(child));
-  const self = `${location.location_id} ${location.description || ''}`.toLowerCase().includes(q);
-  if (!self && assets.length === 0 && children.length === 0) return null;
-  return {
-    ...location,
-    assets: self ? location.assets : assets,
-    children_locations: children,
-  };
-}
-
-function filterAsset(asset: DrilldownAsset, q: string): DrilldownAsset | null {
-  const children = (asset.children || [])
-    .map((child) => filterAsset(child, q))
-    .filter((child): child is DrilldownAsset => Boolean(child));
-  const self = `${asset.asset_id} ${asset.name}`.toLowerCase().includes(q);
-  if (!self && children.length === 0) return null;
-  return { ...asset, children: self ? asset.children : children };
 }
 
 function LocationNode({

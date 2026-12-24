@@ -2055,6 +2055,65 @@ export const api = {
     }
     return res.json();
   },
+
+  async downloadBulkCsv(dataset: string, kind: 'export' | 'template', entityType?: string): Promise<void> {
+    const params = new URLSearchParams();
+    if (entityType) params.set('entity_type', entityType);
+    const qs = params.toString();
+    const res = await fetch(`${API_BASE}/bulk/${encodeURIComponent(dataset)}/${kind}${qs ? `?${qs}` : ''}`, {
+      headers: compassxRequestHeaders(),
+    });
+    if (!res.ok) {
+      let detail = res.statusText;
+      try {
+        const payload = await res.json();
+        detail = payload.detail || detail;
+      } catch {
+        /* keep status text */
+      }
+      throw new Error(typeof detail === 'string' ? detail : 'Could not download the CSV file');
+    }
+    const blob = await res.blob();
+    const disposition = res.headers.get('Content-Disposition') || '';
+    const match = disposition.match(/filename="([^"]+)"/);
+    const filename = match?.[1] || `${dataset}-${kind}.csv`;
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  },
+
+  async importBulkCsv(
+    dataset: string,
+    file: File,
+    entityType?: string,
+  ): Promise<{ created: number; updated: number; skipped: number; errors: string[] }> {
+    const params = new URLSearchParams();
+    if (entityType) params.set('entity_type', entityType);
+    const qs = params.toString();
+    const body = new FormData();
+    body.append('file', file);
+    const res = await fetch(`${API_BASE}/bulk/${encodeURIComponent(dataset)}/import${qs ? `?${qs}` : ''}`, {
+      method: 'POST',
+      headers: compassxRequestHeaders(),
+      body,
+    });
+    if (!res.ok) {
+      let detail = res.statusText;
+      try {
+        const payload = await res.json();
+        detail = payload.detail || detail;
+      } catch {
+        /* keep status text */
+      }
+      throw new Error(typeof detail === 'string' ? detail : 'Could not import the CSV file');
+    }
+    return res.json();
+  },
 };
 
 export const apiClient = api;

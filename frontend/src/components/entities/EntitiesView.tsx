@@ -22,6 +22,8 @@ import {
   Search,
   CheckCircle2,
   Info,
+  LayoutGrid,
+  List,
 } from 'lucide-react';
 import { api } from '../../api/client';
 import { navigate, useHashRoute } from '../../lib/router';
@@ -57,6 +59,22 @@ export function EntitiesView() {
   const [search, setSearch] = useState('');
   const [deleting, setDeleting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'cards' | 'list'>(() => {
+    try {
+      return localStorage.getItem('eam-entities-view') === 'list' ? 'list' : 'cards';
+    } catch {
+      return 'cards';
+    }
+  });
+
+  const setEntitiesView = (mode: 'cards' | 'list') => {
+    setViewMode(mode);
+    try {
+      localStorage.setItem('eam-entities-view', mode);
+    } catch {
+      /* ignore storage failures */
+    }
+  };
 
   const loadData = useCallback(() => {
     setLoading(true);
@@ -131,6 +149,29 @@ export function EntitiesView() {
                 />
               </div>
 
+              <div className="inline-flex rounded-lg border border-gray-200 bg-white p-0.5 shadow-2xs">
+                <button
+                  type="button"
+                  onClick={() => setEntitiesView('cards')}
+                  title="Card view"
+                  className={`rounded-md p-1.5 transition-colors ${
+                    viewMode === 'cards' ? 'bg-gray-100 text-gray-900' : 'text-gray-500 hover:text-gray-800'
+                  }`}
+                >
+                  <LayoutGrid className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEntitiesView('list')}
+                  title="List view"
+                  className={`rounded-md p-1.5 transition-colors ${
+                    viewMode === 'list' ? 'bg-gray-100 text-gray-900' : 'text-gray-500 hover:text-gray-800'
+                  }`}
+                >
+                  <List className="h-4 w-4" />
+                </button>
+              </div>
+
               <button
                 type="button"
                 onClick={loadData}
@@ -181,6 +222,95 @@ export function EntitiesView() {
                   <span>Create Entity Type</span>
                 </button>
               )}
+            </div>
+          ) : viewMode === 'list' ? (
+            <div className="overflow-x-auto rounded-xl border border-gray-200 bg-white shadow-2xs">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-gray-200 bg-gray-50 text-[10px] font-semibold uppercase tracking-wider text-gray-400">
+                    <th className="px-4 py-2.5">Entity</th>
+                    <th className="px-4 py-2.5">Identifier</th>
+                    <th className="px-4 py-2.5">Description</th>
+                    <th className="px-4 py-2.5">Fields</th>
+                    <th className="px-4 py-2.5">Workflows</th>
+                    <th className="px-4 py-2.5">Records</th>
+                    <th className="px-4 py-2.5 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {filteredEntities.map((et) => {
+                    const IconComp = ICON_MAP[et.icon] || Layers;
+                    const colorCls = ICON_COLORS[et.name] || 'text-purple-600 bg-purple-50 border-purple-200';
+                    return (
+                      <tr key={et.name} className="hover:bg-slate-50/80">
+                        <td className="px-4 py-3">
+                          <button
+                            type="button"
+                            onClick={() => navigate(`/entities/design/${encodeURIComponent(et.name)}`)}
+                            className="flex items-center gap-2 text-left"
+                          >
+                            <span className={`flex h-8 w-8 items-center justify-center rounded-lg border ${colorCls}`}>
+                              <IconComp className="h-4 w-4" />
+                            </span>
+                            <span className="font-semibold text-gray-900">{et.display_name}</span>
+                          </button>
+                        </td>
+                        <td className="px-4 py-3 font-mono text-[11px] text-gray-500">{et.name}</td>
+                        <td className="max-w-xs truncate px-4 py-3 text-gray-600">
+                          {et.description || '—'}
+                        </td>
+                        <td className="px-4 py-3 font-mono text-gray-800">{et.field_count ?? 0}</td>
+                        <td className="px-4 py-3 text-gray-800">
+                          {et.has_published_workflow ? 'Active' : (et.workflow_count ?? 0)}
+                        </td>
+                        <td className="px-4 py-3 font-mono text-gray-800">{et.record_count ?? 0}</td>
+                        <td className="px-4 py-3">
+                          <div className="flex items-center justify-end gap-1">
+                            <button
+                              type="button"
+                              onClick={() => navigate(`/forms/${encodeURIComponent(et.name)}`)}
+                              className="rounded-md px-2 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-50"
+                            >
+                              Form Studio
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => navigate('/workflows')}
+                              className="rounded-md px-2 py-1 text-[11px] font-semibold text-gray-700 hover:bg-gray-100"
+                            >
+                              Workflows
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => navigate('/records', { type: et.name })}
+                              className="rounded-md px-2 py-1 text-[11px] font-semibold text-gray-700 hover:bg-gray-100"
+                            >
+                              Records
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => navigate(`/entities/design/${encodeURIComponent(et.name)}`)}
+                              title="Edit entity type and fields"
+                              className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDelete(et)}
+                              disabled={deleting === et.name}
+                              title="Delete entity type"
+                              className="rounded-lg p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-600"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">

@@ -17,6 +17,7 @@ import {
 import { printPieces } from '../../lib/printValue';
 import type { EntityField, EntityRecord } from '../../types';
 import { EntityFormView } from './EntityFormView';
+import { CsvActions } from '../common/CsvActions';
 
 const STATUS_BADGE: Record<string, string> = {
   draft: 'bg-amber-100 text-amber-800 border-amber-200',
@@ -207,6 +208,8 @@ export function EntityConsole({ entityType, displayName }: { entityType: string;
             className="w-32 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs text-gray-700 focus:border-blue-500 focus:outline-none shadow-2xs"
             title="Filter by current workflow state"
           />
+
+          <CsvActions dataset="records" entityType={type} onImported={loadList} />
 
           <button
             onClick={loadList}

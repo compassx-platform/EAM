@@ -22,6 +22,7 @@ from backend.routers.documents import router as documents_router
 from backend.routers.safety import router as safety_router
 from backend.routers.failures import router as failures_router
 from backend.routers.stock import router as stock_router
+from backend.routers.bulk_io import router as bulk_io_router
 
 __all__ = [
     "auth_router",
@@ -49,5 +50,6 @@ __all__ = [
     "safety_router",
     "failures_router",
     "stock_router",
+    "bulk_io_router",
 ]
 
