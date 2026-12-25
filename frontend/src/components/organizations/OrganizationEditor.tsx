@@ -50,7 +50,6 @@ export const OrganizationEditor: React.FC<OrganizationEditorProps> = ({
   const [status, setStatus] = useState<'ACTIVE' | 'INACTIVE'>('ACTIVE');
 
   // Options
-  const [poPrefix, setPoPrefix] = useState('PO-');
   const [poTolerance, setPoTolerance] = useState(10.0);
   const [poAutoClose, setPoAutoClose] = useState(true);
   const [taxOnFreight, setTaxOnFreight] = useState(false);
@@ -60,7 +59,6 @@ export const OrganizationEditor: React.FC<OrganizationEditorProps> = ({
   const [abcBreakA, setAbcBreakA] = useState(80);
   const [abcBreakB, setAbcBreakB] = useState(15);
 
-  const [woPrefix, setWoPrefix] = useState('WO-');
   const [woHistoryEditing, setWoHistoryEditing] = useState(true);
   const [woRequireDates, setWoRequireDates] = useState(true);
   const [woTrackDowntime, setWoTrackDowntime] = useState(true);
@@ -100,7 +98,6 @@ export const OrganizationEditor: React.FC<OrganizationEditorProps> = ({
 
       // Options
       const po = orgData.purchasing_options || {};
-      setPoPrefix(po.po_autonumber_prefix || 'PO-');
       setPoTolerance(po.receiving_tolerance_percent ?? 10.0);
       setPoAutoClose(po.auto_close_po ?? true);
       setTaxOnFreight(po.tax_on_freight ?? false);
@@ -112,7 +109,6 @@ export const OrganizationEditor: React.FC<OrganizationEditorProps> = ({
       setAbcBreakB(inv.abc_break_b ?? 15);
 
       const wo = orgData.work_order_options || {};
-      setWoPrefix(wo.wo_autonumber_prefix || 'WO-');
       setWoHistoryEditing(wo.allow_history_editing ?? true);
       setWoRequireDates(wo.require_actual_dates_on_completion ?? true);
       setWoTrackDowntime(wo.track_asset_downtime ?? true);
@@ -144,7 +140,6 @@ export const OrganizationEditor: React.FC<OrganizationEditorProps> = ({
         clearing_account: clearingAccount.trim() || undefined,
         status,
         purchasing_options: {
-          po_autonumber_prefix: poPrefix,
           receiving_tolerance_percent: Number(poTolerance),
           auto_close_po: poAutoClose,
           tax_on_freight: taxOnFreight,
@@ -156,7 +151,6 @@ export const OrganizationEditor: React.FC<OrganizationEditorProps> = ({
           abc_break_b: Number(abcBreakB),
         },
         work_order_options: {
-          wo_autonumber_prefix: woPrefix,
           allow_history_editing: woHistoryEditing,
           require_actual_dates_on_completion: woRequireDates,
           track_asset_downtime: woTrackDowntime,
@@ -592,53 +586,39 @@ export const OrganizationEditor: React.FC<OrganizationEditorProps> = ({
                 <span className="text-xs font-bold text-gray-900 uppercase tracking-wider">
                   Work Order Options
                 </span>
-                <InfoTooltip text="Work Order Options: Autonumber prefixes, completion rules, and history editing privileges." />
+                <InfoTooltip text="Work Order Options: Completion rules and history editing privileges." />
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-[11px] font-semibold text-gray-600 mb-1">
-                    WO Autonumber Prefix
-                  </label>
+              <div className="space-y-2">
+                <label className="flex items-center gap-2 cursor-pointer text-xs text-gray-700">
                   <input
-                    type="text"
-                    value={woPrefix}
-                    onChange={(e) => setWoPrefix(e.target.value)}
-                    className="w-full rounded border border-gray-200 bg-white px-3 py-1.5 font-mono text-xs text-gray-800 focus:border-blue-500 focus:outline-none"
+                    type="checkbox"
+                    checked={woHistoryEditing}
+                    onChange={(e) => setWoHistoryEditing(e.target.checked)}
+                    className="rounded border-gray-300 text-blue-600 focus:ring-0"
                   />
-                </div>
+                  <span>Allow Edit History Work Orders</span>
+                </label>
 
-                <div className="space-y-2 pt-4">
-                  <label className="flex items-center gap-2 cursor-pointer text-xs text-gray-700">
-                    <input
-                      type="checkbox"
-                      checked={woHistoryEditing}
-                      onChange={(e) => setWoHistoryEditing(e.target.checked)}
-                      className="rounded border-gray-300 text-blue-600 focus:ring-0"
-                    />
-                    <span>Allow Edit History Work Orders</span>
-                  </label>
+                <label className="flex items-center gap-2 cursor-pointer text-xs text-gray-700">
+                  <input
+                    type="checkbox"
+                    checked={woRequireDates}
+                    onChange={(e) => setWoRequireDates(e.target.checked)}
+                    className="rounded border-gray-300 text-blue-600 focus:ring-0"
+                  />
+                  <span>Require Actual Dates on Completion</span>
+                </label>
 
-                  <label className="flex items-center gap-2 cursor-pointer text-xs text-gray-700">
-                    <input
-                      type="checkbox"
-                      checked={woRequireDates}
-                      onChange={(e) => setWoRequireDates(e.target.checked)}
-                      className="rounded border-gray-300 text-blue-600 focus:ring-0"
-                    />
-                    <span>Require Actual Dates on Completion</span>
-                  </label>
-
-                  <label className="flex items-center gap-2 cursor-pointer text-xs text-gray-700">
-                    <input
-                      type="checkbox"
-                      checked={woTrackDowntime}
-                      onChange={(e) => setWoTrackDowntime(e.target.checked)}
-                      className="rounded border-gray-300 text-blue-600 focus:ring-0"
-                    />
-                    <span>Track Asset Downtime Automatically</span>
-                  </label>
-                </div>
+                <label className="flex items-center gap-2 cursor-pointer text-xs text-gray-700">
+                  <input
+                    type="checkbox"
+                    checked={woTrackDowntime}
+                    onChange={(e) => setWoTrackDowntime(e.target.checked)}
+                    className="rounded border-gray-300 text-blue-600 focus:ring-0"
+                  />
+                  <span>Track Asset Downtime Automatically</span>
+                </label>
               </div>
             </div>
 
@@ -652,18 +632,6 @@ export const OrganizationEditor: React.FC<OrganizationEditorProps> = ({
               </div>
 
               <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-[11px] font-semibold text-gray-600 mb-1">
-                    PO Autonumber Prefix
-                  </label>
-                  <input
-                    type="text"
-                    value={poPrefix}
-                    onChange={(e) => setPoPrefix(e.target.value)}
-                    className="w-full rounded border border-gray-200 bg-white px-3 py-1.5 font-mono text-xs text-gray-800 focus:border-blue-500 focus:outline-none"
-                  />
-                </div>
-
                 <div>
                   <label className="block text-[11px] font-semibold text-gray-600 mb-1">
                     Receiving Tolerance (%)

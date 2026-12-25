@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { api } from '../../api/client';
+import { recordLabel } from '../../lib/recordTitle';
 import { AssetPicker } from './AssetPicker';
 import { EntityRecordSelect } from './EntityRecordSelect';
 
@@ -82,11 +83,7 @@ export function CatalogPicker({
         .catch(() => apply([]));
     } else if (multiple) {
       api.listEntities(catalog, { limit: 200 })
-        .then((page) => apply((page.items || []).map((record) => {
-          const title = record.custom_fields?.title;
-          const label = typeof title === 'string' && title.trim() ? title.trim() : record.id;
-          return { id: record.id, label };
-        })))
+        .then((page) => apply((page.items || []).map((record) => ({ id: record.id, label: recordLabel(record) }))))
         .catch(() => apply([]));
     }
     return () => {

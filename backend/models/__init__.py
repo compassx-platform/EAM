@@ -26,6 +26,7 @@ from backend.models.conditions import ConditionDefinition, ConditionVersion
 from backend.models.notification import InAppNotification
 from backend.models.escalation import EscalationDefinition, EscalationLog
 from backend.models.autonumber import AutonumberSequence
+from backend.models.record_number import RecordNumberSeries
 from backend.models.organization import (
     CompanySet,
     CompanyMaster,
@@ -113,6 +114,7 @@ __all__ = [
     "CompanyOrg",
     "CompanyContact",
     "AutonumberSequence",
+    "RecordNumberSeries",
     "Location",
     "Asset",
     "FailureCode",

@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from sqlalchemy import func, inspect, text
+from sqlalchemy.exc import IntegrityError
 
 from backend.database import get_db
 from backend.models.entity_type import EntityTypeDefinition
@@ -15,6 +16,13 @@ from backend.models.field_registry import (
 from backend.models.workflow import WorkflowDefinition, GateInstance
 from backend.models.forms import EntityForm
 from backend.models.conditions import ConditionDefinition, ConditionVersion
+from backend.services.record_number_service import (
+    RecordNumberError,
+    numbering_state,
+    save_numbering,
+    start_numbering,
+    stop_numbering,
+)
 
 router = APIRouter(prefix="/entity-types", tags=["Entity Types Management"])
 
@@ -50,6 +58,8 @@ class CreateEntityTypeRequest(BaseModel):
     children: Optional[List[dict]] = None
     list_columns: Optional[List[dict]] = None
     validation_conditions: Optional[List[str]] = None
+    record_prefix: str = ""  # Blank uses a prefix suggested from the display name
+    record_next_number: Optional[int] = None
     """Optional field schemas defined at creation time. When omitted, baseline
     title and description fields (and matching form) are initialized."""
 
@@ -61,6 +71,10 @@ class UpdateEntityTypeRequest(BaseModel):
     children: Optional[List[dict]] = None
     list_columns: Optional[List[dict]] = None
     validation_conditions: Optional[List[str]] = None
+
+class RecordNumberRequest(BaseModel):
+    prefix: str
+    next_number: Optional[int] = None  # Blank carries on counting
 
 
 BUILTIN_LIST_COLUMNS = (
@@ -303,7 +317,31 @@ def get_entity_type(name: str, db: Session = Depends(get_db)):
     except Exception:
         item["record_count"] = 0
 
+    item["record_number"] = numbering_state(db, key, et.display_name)
     return item
+
+
+@router.put("/{name}/record-number")
+def save_record_number(name: str, req: RecordNumberRequest, db: Session = Depends(get_db)):
+    """Turn record numbers on for this type, or change its prefix and next number."""
+    key = name.strip().lower()
+    et = db.query(EntityTypeDefinition).filter(EntityTypeDefinition.name == key).first()
+    if not et:
+        raise HTTPException(status_code=404, detail=f"Entity type '{name}' not found")
+    try:
+        numbered = save_numbering(db, key, req.prefix, req.next_number)
+        db.commit()
+        # A record that was being changed is skipped the first time, and is free by now
+        if numbering_state(db, key, et.display_name)["records_without_number"]:
+            numbered += save_numbering(db, key, req.prefix)
+            db.commit()
+    except RecordNumberError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Someone else turned on record numbers at the same time. Reload the page.") from exc
+    return {**numbering_state(db, key, et.display_name), "numbered": numbered}
 
 
 @router.post("")
@@ -408,9 +446,15 @@ def create_entity_type(req: CreateEntityTypeRequest, db: Session = Depends(get_d
         created_at=utc_now(),
     ))
 
+    try:
+        start_numbering(db, key, new_et.display_name, req.record_prefix, req.record_next_number)
+    except RecordNumberError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     db.commit()
     db.refresh(new_et)
-    return new_et.to_dict()
+    return {**new_et.to_dict(), "record_number": numbering_state(db, key, new_et.display_name)}
 
 
 @router.put("/{name}")
@@ -514,7 +558,8 @@ def delete_entity_type(name: str, db: Session = Depends(get_db)):
     db.query(EntityForm).filter(EntityForm.entity_type == key).delete(synchronize_session=False)
     db.query(EntityField).filter(EntityField.entity_type == key).delete(synchronize_session=False)
 
-    # 4. Delete the entity type definition
+    # 4. Delete the record counter and the entity type definition
+    stop_numbering(db, key)
     db.delete(et)
     db.commit()
     return {"deleted": True, "name": key}

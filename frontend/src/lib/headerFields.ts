@@ -1,4 +1,4 @@
-import type { EntityField, HeaderDesign } from '../types';
+import type { EntityField, HeaderDesign, RecordNumberSetting } from '../types';
 
 /** The server keeps the same list, in backend/services/report_header.py. */
 export const HEADER_FIELDS = [
@@ -89,11 +89,16 @@ export function fieldDate(value: unknown, withTime: boolean): string | null {
   return withTime ? `${shortDate(date)}, ${date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}` : shortDate(date);
 }
 
+/** What the ID of a record looks like: short when its type is numbered, and long when it is not. */
+export function exampleRecordId(numbers: RecordNumberSetting | undefined): string {
+  return numbers?.enabled ? `${numbers.prefix}1001` : '7f3a2b10-5c4d-4e8f-9a61-2d0b8c7e1f35';
+}
+
 /** Shown while a header is designed, when there is no record to read from. */
-export function exampleValues(fields: EntityField[], choices: Record<string, string[]>): HeaderValues {
+export function exampleValues(fields: EntityField[], choices: Record<string, string[]>, recordId: string): HeaderValues {
   const values: HeaderValues = {
     report_name: 'Print view',
-    record_number: '7f3a2b10-5c4d-4e8f-9a61-2d0b8c7e1f35',
+    record_number: recordId,
     record_title: 'Record title',
     record_status: 'Status',
     print_date: printDate(),

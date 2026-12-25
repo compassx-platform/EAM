@@ -36,6 +36,7 @@ import {
 import { api } from '../../api/client';
 import { navigate } from '../../lib/router';
 import { RECORD_NOTICE_KEY, cloneFieldValues } from '../../lib/cloneRecord';
+import { recordLabel, shortId } from '../../lib/recordTitle';
 import { AssetPicker } from './AssetPicker';
 import { CatalogPicker } from './CatalogPicker';
 import { AttachmentCard } from '../forms/AttachmentCard';
@@ -259,10 +260,10 @@ function ChildRecordsPanel({ entityType, recordId }: { entityType: string; recor
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => navigate('/records', { type: group.entity_type, id: item.id })}
+                    onClick={() => navigate('/records', { type: group.entity_type, record: item.id })}
                     className="flex w-full items-center justify-between px-3 py-2 text-left text-xs hover:bg-gray-50"
                   >
-                    <span className="font-medium text-gray-800">{String(item.custom_fields?.title || item.id)}</span>
+                    <span className="font-medium text-gray-800">{recordLabel(item)}</span>
                     <span className="font-mono text-[10px] text-gray-500">{item.status}</span>
                   </button>
                 ))}
@@ -969,7 +970,7 @@ export function EntityFormView({
             <div className="hidden sm:flex items-center gap-2 font-mono text-[11px] text-gray-500">
               <span className="rounded bg-gray-100 px-1.5 py-0.5 text-gray-600 font-semibold">{entityType}</span>
               <span>·</span>
-              <span className="truncate max-w-[140px]" title={currentEntity.id}>ID: {currentEntity.id}</span>
+              <span className="truncate max-w-[140px]" title={currentEntity.id}>ID: {shortId(currentEntity)}</span>
               {currentEntity.workflow_version && (
                 <>
                   <span>·</span>
@@ -1387,7 +1388,7 @@ export function EntityFormView({
                       </div>
                       <p className="text-[11px] text-gray-500">
                         {subprocessData.child_subprocess
-                          ? `Child record ID: ${subprocessData.child_subprocess.child_id}. Completing child workflow will automatically advance parent step.`
+                          ? `Child record ID: ${subprocessData.child_subprocess.child_record_number || subprocessData.child_subprocess.child_id}. Completing child workflow will automatically advance parent step.`
                           : `Current state '${currentEntity?.status}' is configured as a child sub-routine.`}
                       </p>
                     </div>
@@ -1429,7 +1430,7 @@ export function EntityFormView({
                           Parent Process: {subprocessData.parent_workflow.parent_entity_type.toUpperCase()}
                         </span>
                         <span className="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[10px] text-gray-600">
-                          ID: {subprocessData.parent_workflow.parent_entity_id?.slice(0, 8)}
+                          ID: {subprocessData.parent_workflow.parent_record_number || subprocessData.parent_workflow.parent_entity_id?.slice(0, 8)}
                         </span>
                         {subprocessData.parent_workflow.parent_status && (
                           <span className={`rounded-full border px-2 py-0.2 text-[11px] font-semibold ${statusBadge(subprocessData.parent_workflow.parent_status)}`}>
@@ -1871,7 +1872,9 @@ export function EntityFormView({
                     <span className="font-mono font-bold">{entityType}</span>. Displaying all recorded custom fields.
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {Object.entries(customFields).map(([k, v]) => (
+                    {Object.entries(customFields).map(([k, v]) => {
+                      const link = fields.find((f) => f.field_name === k && f.field_type === 'entity_reference' && f.reference_entity_type);
+                      return (
                       <div key={k} className="flex flex-col gap-1.5">
                         <FieldRow
                           key={k}
@@ -1879,10 +1882,11 @@ export function EntityFormView({
                             key: k,
                             name: k,
                             label: k,
-                            type: k === 'assigned_to' || k.toLowerCase().includes('person') ? 'entity_reference' : k === 'owner_group' || k.toLowerCase().includes('group') ? 'entity_reference' : 'text',
+                            type: link || k === 'assigned_to' || k.toLowerCase().includes('person') ? 'entity_reference' : k === 'owner_group' || k.toLowerCase().includes('group') ? 'entity_reference' : 'text',
                             required: false,
                             options: [],
-                            referenceEntityType: k === 'assigned_to' ? 'person' : k === 'owner_group' ? 'person_group' : null,
+                            referenceEntityType: link?.reference_entity_type || (k === 'assigned_to' ? 'person' : k === 'owner_group' ? 'person_group' : null),
+                            referenceMultiple: Boolean(link?.reference_multiple),
                           }}
                           value={values[k] ?? (typeof v === 'object' ? JSON.stringify(v) : String(v ?? ''))}
                           persons={persons}
@@ -1892,7 +1896,8 @@ export function EntityFormView({
                           onChange={(newVal) => handleFallbackChange(k, newVal)}
                         />
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}

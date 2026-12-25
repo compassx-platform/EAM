@@ -721,7 +721,7 @@ export const PersonEditor: React.FC<PersonEditorProps> = ({ personId, onBack }) 
                           <ul className="space-y-1">
                             {related.workorders.map((wo) => (
                               <li key={wo.id} className="flex items-center justify-between text-[11px]">
-                                <span className="font-mono font-medium">{wo.id}</span>
+                                <span className="font-mono font-medium">{wo.record_number || wo.id}</span>
                                 <span className="rounded bg-gray-200 px-1.5 py-0.2 font-mono text-[10px]">{wo.status}</span>
                               </li>
                             ))}

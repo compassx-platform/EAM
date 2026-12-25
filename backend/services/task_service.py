@@ -97,6 +97,8 @@ def create_task_assignments_for_state(
     # Dispatch in-app notification for each assignment
     try:
         from backend.services.notification_service import dispatch_notification
+        from backend.services.record_number_service import number_of
+        shown_id = number_of(db, entity_id) or entity_id
         for a in created_assignments:
             recipient = a.assigned_person_id or a.assigned_email
             if recipient:
@@ -106,7 +108,7 @@ def create_task_assignments_for_state(
                     db=db,
                     recipient_id=recipient,
                     title=f"Task Assigned: {a.state_name}",
-                    message=f"You have been assigned to task '{a.state_name}' on {entity_type.upper()} '{entity_id}'.{instr_text}{due_text}",
+                    message=f"You have been assigned to task '{a.state_name}' on {entity_type.upper()} '{shown_id}'.{instr_text}{due_text}",
                     category="task_assigned",
                     entity_type=entity_type,
                     entity_id=entity_id,

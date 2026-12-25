@@ -6,6 +6,7 @@ from backend.models.base import generate_uuid, utc_now
 from backend.models.entities import get_entity_models
 from backend.models.workflow import WorkflowDefinition
 from backend.services.notification_service import dispatch_notification
+from backend.services.record_number_service import number_of
 
 logger = logging.getLogger(__name__)
 
@@ -154,7 +155,7 @@ def handle_subprocess_state_entry(
             actor_id=SYSTEM_SUBPROCESS_ACTOR,
             actor_type="system",
             custom_fields=child_custom_fields,
-            payload={"reason": f"Auto-launched child subprocess for {entity_type} '{entity_id}' at state '{state_name}'"},
+            payload={"reason": f"Auto-launched child subprocess for {entity_type} '{number_of(db, entity_id) or entity_id}' at state '{state_name}'"},
         )
 
         child_id = child_result.get("entity_id")
@@ -175,7 +176,7 @@ def handle_subprocess_state_entry(
             db=db,
             recipient_id=getattr(parent, "created_by", None) or "admin@compassx.io",
             title=f"Subprocess Launched: {subprocess_id}",
-            message=f"Child workflow {target_entity_type.upper()} ({child_id[:8]}) was initiated for {entity_type.upper()} at stage {state_name}.",
+            message=f"Child workflow {target_entity_type.upper()} ({number_of(db, child_id) or child_id[:8]}) was initiated for {entity_type.upper()} at stage {state_name}.",
             category="workflow_action",
             entity_type=target_entity_type,
             entity_id=child_id,
@@ -264,7 +265,7 @@ def sync_parent_on_child_terminal_state(
             actor_id=SYSTEM_SUBPROCESS_ACTOR,
             actor_type="system",
             payload={
-                "reason": f"Child subprocess {child_entity_type} ({child_id[:8]}) reached terminal state '{child_status}'",
+                "reason": f"Child subprocess {child_entity_type} ({number_of(db, child_id) or child_id[:8]}) reached terminal state '{child_status}'",
                 "child_entity_type": child_entity_type,
                 "child_entity_id": child_id,
                 "child_status": child_status,
@@ -275,7 +276,7 @@ def sync_parent_on_child_terminal_state(
             db=db,
             recipient_id=getattr(parent, "created_by", None) or "admin@compassx.io",
             title=f"Subprocess Completed & Resumed",
-            message=f"Child {child_entity_type.upper()} ({child_id[:8]}) completed. {parent_entity_type.upper()} advanced to '{transition_result.get('new_status')}'.",
+            message=f"Child {child_entity_type.upper()} ({number_of(db, child_id) or child_id[:8]}) completed. {parent_entity_type.upper()} advanced to '{transition_result.get('new_status')}'.",
             category="workflow_action",
             entity_type=parent_entity_type,
             entity_id=str(parent_id),
@@ -336,6 +337,7 @@ def get_subprocess_status(
             parent = db.query(ParentModel).filter(ParentModel.id == str(parent_id)).first()
             if parent:
                 result["parent_workflow"]["parent_status"] = parent.status
+                result["parent_workflow"]["parent_record_number"] = parent.record_number
         except Exception:
             pass
 
@@ -367,6 +369,7 @@ def get_subprocess_status(
             if child:
                 result["child_subprocess"] = {
                     "child_id": child.id,
+                    "child_record_number": child.record_number,
                     "child_entity_type": child_type,
                     "child_status": child.status,
                     "created_at": child.created_at.isoformat() if child.created_at else None,
