@@ -1,13 +1,8 @@
 import { useEffect, useState } from 'react';
 import { ChevronDown, Database } from 'lucide-react';
 import { api } from '../../api/client';
+import { recordLabel } from '../../lib/recordTitle';
 import type { EntityRecord } from '../../types';
-
-function recordLabel(record: EntityRecord): string {
-  const title = record.custom_fields?.title;
-  if (typeof title === 'string' && title.trim()) return title.trim();
-  return record.id;
-}
 
 /** Dropdown of records for one entity type. The stored value is the record id. */
 export function EntityRecordSelect({
@@ -28,15 +23,20 @@ export function EntityRecordSelect({
   className?: string;
 }) {
   const [records, setRecords] = useState<EntityRecord[]>([]);
+  const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
+    setLoaded(false);
     api.listEntities(entityType, { limit: 200 })
       .then((page) => {
         if (!cancelled) setRecords(page.items || []);
       })
       .catch(() => {
         if (!cancelled) setRecords([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoaded(true);
       });
     return () => {
       cancelled = true;
@@ -44,6 +44,20 @@ export function EntityRecordSelect({
   }, [entityType]);
 
   const known = records.some((record) => record.id === value);
+
+  // The list holds the newest records, so an older one that is already linked is loaded by itself
+  useEffect(() => {
+    if (!loaded || !value || known) return;
+    let cancelled = false;
+    api.getEntity(entityType, value)
+      .then(({ entity }) => {
+        if (!cancelled) setRecords((rows) => [entity, ...rows.filter((row) => row.id !== entity.id)]);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [entityType, value, loaded, known]);
 
   return (
     <div className="relative w-full" onMouseDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>

@@ -21,6 +21,7 @@ from backend.models.person import Person
 from backend.routers.persons import PERSON_ID_RE
 from backend.services.command_handler import CommandError, create_entity
 from backend.services.field_validator import FieldValidationError, validate_custom_fields
+from backend.services.record_number_service import find_by_number
 
 router = APIRouter(prefix="/api/bulk", tags=["Bulk CSV Import Export"])
 
@@ -169,14 +170,19 @@ def _result(created: int, updated: int, skipped: int, errors: List[str]) -> Dict
     }
 
 
-def _record_columns(db: Session, entity_type: str) -> List[str]:
+def _record_fields(db: Session, entity_type: str) -> List[str]:
     fields = (
         db.query(EntityField)
         .filter(EntityField.entity_type == entity_type)
         .order_by(EntityField.field_name.asc())
         .all()
     )
-    return ["id", "status"] + [field.field_name for field in fields]
+    return [field.field_name for field in fields]
+
+
+def _record_columns(fields: List[str]) -> List[str]:
+    """The short ID has its own column, unless the company already has a field with that name."""
+    return [name for name in ("id", "record_number", "status") if name not in fields] + fields
 
 
 def _dataset_or_404(dataset: str) -> str:
@@ -195,7 +201,7 @@ def download_template(
     key = _dataset_or_404(dataset)
     if key == "records":
         entity_key = _require_entity_type(db, entity_type)
-        columns = _record_columns(db, entity_key)
+        columns = _record_columns(_record_fields(db, entity_key))
         sample = {column: "" for column in columns}
         return _csv_response(f"{entity_key}-template.csv", columns, [sample])
     columns, samples, filename = _static_template(key)
@@ -237,7 +243,7 @@ def export_dataset(
         rows = [person.to_dict() for person in db.query(Person).order_by(Person.person_id).all()]
         return _csv_response("persons.csv", PERSON_COLUMNS, rows)
     entity_key = _require_entity_type(db, entity_type)
-    columns = _record_columns(db, entity_key)
+    fields = _record_fields(db, entity_key)
     rows = []
     for entity in (
         db.query(DynamicEntity)
@@ -247,12 +253,9 @@ def export_dataset(
     ):
         data = entity.to_dict()
         custom = data.get("custom_fields") or {}
-        row = {"id": data.get("id"), "status": data.get("status")}
-        for column in columns[2:]:
-            value = custom.get(column)
-            row[column] = "" if value is None else value
-        rows.append(row)
-    return _csv_response(f"{entity_key}-records.csv", columns, rows)
+        row = {"id": data.get("id"), "record_number": data.get("record_number"), "status": data.get("status")}
+        rows.append({**row, **{name: custom.get(name) for name in fields}})
+    return _csv_response(f"{entity_key}-records.csv", _record_columns(fields), rows)
 
 
 @router.post("/{dataset}/import")
@@ -805,6 +808,10 @@ def _import_records(db: Session, entity_type: str, rows: List[Dict[str, str]]) -
     created = updated = skipped = 0
     errors: List[str] = []
     reserved = {"id", "status", "entity_type", "workflow_stage", "workflow_version"}
+    # The short ID names a record to update. It is never written, because EAM gives it out.
+    has_number_column = "record_number" not in _record_fields(db, entity_type)
+    if has_number_column:
+        reserved.add("record_number")
     for index, row in enumerate(rows, start=2):
         line = _row_line(row, index)
         custom_fields = {
@@ -813,13 +820,17 @@ def _import_records(db: Session, entity_type: str, rows: List[Dict[str, str]]) -
             if key not in reserved and key != "_line" and value != ""
         }
         record_id = _cell(row, "id")
+        record_number = _cell(row, "record_number") if has_number_column else ""
         try:
-            if record_id:
-                entity = (
-                    db.query(DynamicEntity)
-                    .filter(DynamicEntity.entity_type == entity_type, DynamicEntity.id == record_id)
-                    .first()
-                )
+            if record_id or record_number:
+                if record_id:
+                    entity = (
+                        db.query(DynamicEntity)
+                        .filter(DynamicEntity.entity_type == entity_type, DynamicEntity.id == record_id)
+                        .first()
+                    )
+                else:
+                    entity = next((r for r in find_by_number(db, record_number) if r.entity_type == entity_type), None)
                 if entity:
                     merged = dict(entity.custom_fields or {})
                     merged.update(custom_fields)
@@ -832,7 +843,7 @@ def _import_records(db: Session, entity_type: str, rows: List[Dict[str, str]]) -
                     db.commit()
                     updated += 1
                     continue
-                errors.append(f"Row {line}: record '{record_id}' was not found.")
+                errors.append(f"Row {line}: record '{record_id or record_number}' was not found.")
                 skipped += 1
                 continue
             create_entity(

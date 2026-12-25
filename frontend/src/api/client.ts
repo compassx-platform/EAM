@@ -9,6 +9,7 @@ import type {
   ValidationResult,
   EntityField,
   EntityRecord,
+  RecordMatch,
   EntityEvent,
   ValidTransition,
   EntityForm,
@@ -49,6 +50,7 @@ import type {
   CompanyMaster,
   Organization,
   AutonumberSequence,
+  RecordNumberSetting,
   Site,
   CompanyOrg,
   CompanyContact,
@@ -456,7 +458,7 @@ export const api = {
   listEntities(
     entityType: string,
     opts?: { status?: string; limit?: number; offset?: number }
-  ): Promise<{ entity_type: string; total: number; limit: number; offset: number; items: EntityRecord[] }> {
+  ): Promise<{ entity_type: string; total: number; limit: number; offset: number; items: EntityRecord[]; linked_numbers?: Record<string, string> }> {
     const params = new URLSearchParams();
     if (opts?.status) params.set('status', opts.status);
     if (opts?.limit) params.set('limit', String(opts.limit));
@@ -472,8 +474,14 @@ export const api = {
     return request(`/${encodeURIComponent(entityType)}/create`, { method: 'POST', body: JSON.stringify(input) });
   },
 
-  getEntity(entityType: string, id: string): Promise<{ entity: EntityRecord; events: EntityEvent[] }> {
+  /** linked_numbers holds the short IDs of the records this one points at, by long ID. */
+  getEntity(entityType: string, id: string): Promise<{ entity: EntityRecord; events: EntityEvent[]; linked_numbers?: Record<string, string> }> {
     return request(`/${encodeURIComponent(entityType)}/${encodeURIComponent(id)}`);
+  },
+
+  /** Finds records in every type by WO-1001, wo1001, 1001, or the long ID. */
+  searchRecords(typed: string): Promise<{ query: string; matches: RecordMatch[] }> {
+    return request(`/record-search?q=${encodeURIComponent(typed)}`);
   },
 
   listChildRecords(
@@ -561,6 +569,8 @@ export const api = {
     children?: Array<{ entity_type: string; link_field: string }>;
     list_columns?: Array<{ source: 'builtin' | 'field'; key: string }>;
     validation_conditions?: string[];
+    record_prefix?: string;
+    record_next_number?: number;
   }): Promise<EntityTypeDefinition> {
     return request<EntityTypeDefinition>('/entity-types', {
       method: 'POST',
@@ -581,6 +591,14 @@ export const api = {
     }
   ): Promise<EntityTypeDefinition> {
     return request<EntityTypeDefinition>(`/entity-types/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  },
+
+  /** Turns record numbers on, or changes them. Without a next number the count carries on. */
+  saveRecordNumber(name: string, input: { prefix: string; next_number?: number }): Promise<RecordNumberSetting & { numbered: number }> {
+    return request(`/entity-types/${encodeURIComponent(name)}/record-number`, {
       method: 'PUT',
       body: JSON.stringify(input),
     });
@@ -966,6 +984,7 @@ export const api = {
     };
     child_subprocess?: {
       child_id: string;
+      child_record_number?: string | null;
       child_entity_type: string;
       child_status: string;
       created_at?: string;
@@ -974,6 +993,7 @@ export const api = {
     } | null;
     parent_workflow?: {
       parent_entity_id: string;
+      parent_record_number?: string | null;
       parent_entity_type: string;
       parent_state?: string;
       parent_status?: string;

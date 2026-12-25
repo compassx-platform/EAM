@@ -13,6 +13,7 @@ from backend.services.escalation_engine import (
     run_all_active_escalations,
 )
 from backend.services.escalation_schedule import validate_cron
+from backend.services.record_number_service import numbers_of
 
 logger = logging.getLogger("escalations_router")
 router = APIRouter(prefix="/escalations", tags=["escalations"])
@@ -211,6 +212,11 @@ def create_escalation(
     return rec.to_dict()
 
 
+def _with_record_numbers(db: Session, logs: List[EscalationLog]) -> List[dict]:
+    numbers = numbers_of(db, [log.entity_id for log in logs])
+    return [{**log.to_dict(), "record_number": numbers.get(log.entity_id)} for log in logs]
+
+
 @router.get("/logs")
 def list_all_logs(
     limit: int = 100,
@@ -218,7 +224,7 @@ def list_all_logs(
 ):
     """Returns recent escalation execution logs across the system."""
     logs = db.query(EscalationLog).order_by(desc(EscalationLog.execution_time)).limit(limit).all()
-    return [l.to_dict() for l in logs]
+    return _with_record_numbers(db, logs)
 
 
 @router.post("/run-all")
@@ -346,4 +352,4 @@ def get_escalation_logs(
         .limit(limit)
         .all()
     )
-    return [l.to_dict() for l in logs]
+    return _with_record_numbers(db, logs)

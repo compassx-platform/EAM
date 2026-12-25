@@ -221,7 +221,7 @@ def execute_single_escalation(db: Session, escalation: EscalationDefinition, now
                                     "escalation_id": escalation.id,
                                 })
                             else:
-                                msg = f"Record '{p.id}' reached expiry trigger ({trigger_dt.isoformat()}), but workflow has no transition for event '{event_type}' from state '{p.status}' (stage: '{stage}')"
+                                msg = f"Record '{p.record_number or p.id}' reached expiry trigger ({trigger_dt.isoformat()}), but workflow has no transition for event '{event_type}' from state '{p.status}' (stage: '{stage}')"
                                 logger.warning(f"[Escalation Engine] {msg}")
                                 log = EscalationLog(
                                     escalation_id=escalation.id,
@@ -258,13 +258,13 @@ def execute_single_escalation(db: Session, escalation: EscalationDefinition, now
                                     "escalation_id": escalation.id,
                                 })
                         elif act_type == "SEND_NOTIFICATION":
-                            msg = act.get("message") or act.get("title") or f"Escalation trigger on {p.entity_type} {p.id}"
+                            msg = act.get("message") or act.get("title") or f"Escalation trigger on {p.entity_type} {p.record_number or p.id}"
                             role = act.get("target_role_id") or act.get("recipient_role") or "admin@compassx.io"
                             dispatch_notification(
                                 db=db,
                                 recipient_id=role,
                                 title=act.get("title") or f"Escalation: {escalation.name}",
-                                message=msg.replace("{{title}}", fields.get("title", p.id)),
+                                message=msg.replace("{{title}}", fields.get("title", p.record_number or p.id)),
                                 entity_type=p.entity_type,
                                 entity_id=p.id,
                             )
@@ -326,7 +326,7 @@ def execute_single_escalation(db: Session, escalation: EscalationDefinition, now
                                     entity_id=p.id,
                                     action_type=act_type,
                                     status="SKIPPED",
-                                    message=f"No open task on {p.id} to reassign",
+                                    message=f"No open task on {p.record_number or p.id} to reassign",
                                     details={"target_role_id": target},
                                     execution_time=now,
                                 ))

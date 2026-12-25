@@ -29,6 +29,7 @@ Agents connect to the MCP server and can execute actions on behalf of specific u
 The server registers 136 specialized tools across the platform modules:
 
 ### 1. Records Module (`records_*`)
+Every tool that takes a record accepts its short ID, such as `WO-1001`, or its long ID.
 - `records_list`: List records for an entity type with filtering by status, search keywords, and pagination.
 - `records_get`: Fetch current materialized row and complete chronological event sourcing audit history.
 - `records_create`: Create an entity record on behalf of a user; binds to active published workflow and writes a `CREATED` event.

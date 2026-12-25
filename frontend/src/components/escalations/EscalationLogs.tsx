@@ -129,7 +129,7 @@ export function EscalationLogs({ escalationId: initialEscalationId, onBack }: Es
       if (search.trim()) {
         const q = search.toLowerCase();
         const matchEsc = l.escalation_id.toLowerCase().includes(q);
-        const matchEntity = (l.entity_id || '').toLowerCase().includes(q);
+        const matchEntity = `${l.record_number || ''} ${l.entity_id || ''}`.toLowerCase().includes(q);
         const matchType = (l.entity_type || '').toLowerCase().includes(q);
         const matchMsg = (l.message || '').toLowerCase().includes(q);
         const matchAction = (l.action_type || '').toLowerCase().includes(q);
@@ -416,7 +416,7 @@ export function EscalationLogs({ escalationId: initialEscalationId, onBack }: Es
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex flex-col">
-                          <span className="font-mono text-xs text-gray-800">{log.entity_id || '—'}</span>
+                          <span className="font-mono text-xs text-gray-800">{log.record_number || log.entity_id || '—'}</span>
                           {log.entity_type && (
                             <span className="text-[10px] text-gray-400">{log.entity_type}</span>
                           )}
@@ -516,7 +516,7 @@ export function EscalationLogs({ escalationId: initialEscalationId, onBack }: Es
                 <div>
                   <span className="text-[10px] uppercase font-bold text-gray-400">Entity Scope</span>
                   <div className="font-mono text-gray-700">
-                    {selectedLog.entity_id || 'Universal / Task'} ({selectedLog.entity_type || '—'})
+                    {selectedLog.record_number || selectedLog.entity_id || 'Universal / Task'} ({selectedLog.entity_type || '—'})
                   </div>
                 </div>
                 <div>

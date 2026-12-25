@@ -198,6 +198,7 @@ def create_entity(
 
     # 1. Fill autonumber fields, then validate custom fields against the schema registry
     from backend.services.autonumber_service import AutonumberError, apply_autonumbers
+    from backend.services.record_number_service import take_next_number
     try:
         custom_fields = apply_autonumbers(db, entity_type, custom_fields or {})
     except AutonumberError as exc:
@@ -244,11 +245,23 @@ def create_entity(
     initial_node = nodes_meta.get(initial_state)
     initial_entity_status = (initial_node.get("entity_status") if initial_node else None) or initial_state
 
-    # 4. Single atomic transaction: write entity + append event
+    # The number is written to history below, so a caller cannot supply its own there
+    event_payload = dict(payload or {"comment": f"Created {entity_type}"})
+    event_payload.pop("record_number", None)
+    event_payload.pop("record_seq", None)
+
+    # 4. Single atomic transaction: take the record number + write entity + append event
     try:
+        taken = take_next_number(db, entity_type)
+        if taken:
+            event_payload["record_number"] = taken.number
+            event_payload["record_seq"] = taken.seq
+
         new_entity = EntityModel(
             id=entity_id,
             entity_type=entity_type.lower(),
+            record_number=taken.number if taken else None,
+            record_seq=taken.seq if taken else None,
             status=initial_entity_status,
             workflow_stage=initial_state,
             workflow_version=workflow_version,
@@ -268,7 +281,7 @@ def create_entity(
             transaction_time=now,
             from_state=None,
             to_state=initial_state,
-            payload=payload or {"comment": f"Created {entity_type}"},
+            payload=event_payload,
         )
         db.add(creation_event)
 

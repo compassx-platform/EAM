@@ -23,6 +23,7 @@ from backend.services.field_validator import validate_custom_fields, FieldValida
 from backend.models.base import utc_now
 from backend.services.simulator import simulate_transition
 from backend.services.projector import rebuild_entity_from_events
+from backend.services.record_number_service import find_by_number
 
 
 def _verify_entity_type(db, entity_type: str) -> str:
@@ -33,6 +34,12 @@ def _verify_entity_type(db, entity_type: str) -> str:
     if not exists:
         raise ValueError(f"Unknown entity type '{entity_type}'")
     return key
+
+
+def _record_id(db, entity_type: str, typed: str) -> str:
+    """The long ID of the record that 'WO-1001' names. A long ID, or an unknown one, comes back as it is."""
+    record = next((r for r in find_by_number(db, typed) if r.entity_type == entity_type), None)
+    return record.id if record else typed.strip()
 
 
 def records_list(
@@ -79,7 +86,7 @@ def records_list(
             filtered = []
             for item in items:
                 # Match against id or any custom field value
-                match = s in str(item.get("id", "")).lower() or s in str(item.get("status", "")).lower()
+                match = any(s in str(item.get(name) or "").lower() for name in ("id", "record_number", "status"))
                 if not match and item.get("custom_fields"):
                     match = any(s in str(v).lower() for v in item["custom_fields"].values() if v is not None)
                 if match:
@@ -104,7 +111,7 @@ def records_get(entity_type: str, entity_id: str) -> Dict[str, Any]:
 
     Args:
         entity_type: Slug of the entity type (e.g. 'workorder', 'permit')
-        entity_id: Unique record ID
+        entity_id: Record ID such as 'WO-1001', or the long ID
     """
     with get_db_session() as db:
         try:
@@ -113,7 +120,7 @@ def records_get(entity_type: str, entity_id: str) -> Dict[str, Any]:
             return {"success": False, "error": str(e)}
 
         EntityModel, EventModel = get_entity_models(key)
-        query = db.query(EntityModel).filter(EntityModel.id == entity_id.strip())
+        query = db.query(EntityModel).filter(EntityModel.id == _record_id(db, key, entity_id))
         if EntityModel == DynamicEntity:
             query = query.filter(DynamicEntity.entity_type == key)
         entity = query.first()
@@ -123,7 +130,7 @@ def records_get(entity_type: str, entity_id: str) -> Dict[str, Any]:
 
         events = (
             db.query(EventModel)
-            .filter(EventModel.entity_id == entity_id.strip())
+            .filter(EventModel.entity_id == entity.id)
             .order_by(EventModel.transaction_time.asc())
             .all()
         )
@@ -180,6 +187,7 @@ def records_create(
                 "acted_on_behalf_of": actor_id,
                 "actor_roles": roles,
                 "id": result.get("entity_id"),
+                "record_number": result["entity"]["record_number"],
                 "status": result.get("status"),
                 "last_event_id": result.get("event_id"),
                 "record": result,
@@ -212,7 +220,7 @@ def records_transition(
 
     Args:
         entity_type: Slug of the entity type (e.g. 'workorder', 'permit')
-        entity_id: Unique record ID
+        entity_id: Record ID such as 'WO-1001', or the long ID
         event_type: Workflow event trigger to execute (e.g. 'SUBMIT', 'APPROVE', 'REJECT')
         custom_fields_delta: Optional updates to custom fields applied during transition
         payload: Optional metadata or comment to store with the transition event
@@ -230,7 +238,7 @@ def records_transition(
             result = propose_transition(
                 db=db,
                 entity_type=key,
-                entity_id=entity_id.strip(),
+                entity_id=_record_id(db, key, entity_id),
                 event_type=event_type.strip(),
                 actor_id=actor_id,
                 actor_type=actor_type,
@@ -266,7 +274,7 @@ def records_get_valid_transitions(entity_type: str, entity_id: str) -> Dict[str,
 
     Args:
         entity_type: Slug of the entity type (e.g. 'workorder', 'permit')
-        entity_id: Unique record ID
+        entity_id: Record ID such as 'WO-1001', or the long ID
     """
     with get_db_session() as db:
         try:
@@ -275,7 +283,7 @@ def records_get_valid_transitions(entity_type: str, entity_id: str) -> Dict[str,
             return {"success": False, "error": str(e)}
 
         EntityModel, _ = get_entity_models(key)
-        query = db.query(EntityModel).filter(EntityModel.id == entity_id.strip())
+        query = db.query(EntityModel).filter(EntityModel.id == _record_id(db, key, entity_id))
         if EntityModel == DynamicEntity:
             query = query.filter(DynamicEntity.entity_type == key)
         entity = query.first()
@@ -299,7 +307,7 @@ def records_get_valid_transitions(entity_type: str, entity_id: str) -> Dict[str,
         if not wf:
             return {
                 "success": True,
-                "entity_id": entity_id,
+                "entity_id": entity.id,
                 "entity_type": key,
                 "current_status": entity.status,
                 "has_published_workflow": False,
@@ -339,7 +347,7 @@ def records_get_valid_transitions(entity_type: str, entity_id: str) -> Dict[str,
 
         return {
             "success": True,
-            "entity_id": entity_id,
+            "entity_id": entity.id,
             "entity_type": key,
             "current_status": entity.status,
             "workflow_version": wf.version_label,
@@ -367,7 +375,7 @@ def records_simulate_transition(
     Args:
         entity_type: Slug of the entity type (e.g. 'workorder', 'permit')
         event_type: Workflow event trigger to test
-        entity_id: Optional existing entity ID to test against
+        entity_id: Optional record to test against, by an ID such as 'WO-1001' or the long ID
         custom_fields_override: Optional test custom fields
         current_status_override: Optional starting state override
         workflow_version_override: Optional workflow version to test
@@ -384,7 +392,7 @@ def records_simulate_transition(
             result = simulate_transition(
                 db=db,
                 entity_type=key,
-                entity_id=entity_id,
+                entity_id=_record_id(db, key, entity_id) if entity_id else None,
                 event_type=event_type,
                 actor_id=actor_id,
                 actor_type=actor_type,
@@ -411,12 +419,12 @@ def records_rebuild_cache(entity_type: str, entity_id: str) -> Dict[str, Any]:
 
     Args:
         entity_type: Slug of the entity type (e.g. 'workorder', 'permit')
-        entity_id: Unique record ID
+        entity_id: Record ID such as 'WO-1001', or the long ID
     """
     with get_db_session() as db:
         try:
             key = _verify_entity_type(db, entity_type)
-            rebuilt = rebuild_entity_from_events(db, key, entity_id.strip())
+            rebuilt = rebuild_entity_from_events(db, key, _record_id(db, key, entity_id))
             return {"success": True, "rebuilt": True, "entity": rebuilt}
         except Exception as exc:
             return {"success": False, "error": str(exc)}
@@ -432,14 +440,14 @@ def records_update(
 
     Args:
         entity_type: Slug of the entity type
-        entity_id: Record id
+        entity_id: Record ID such as 'WO-1001', or the long ID
         custom_fields: Field values to change. Other fields stay as they are.
     """
     with get_db_session() as db:
         try:
             key = _verify_entity_type(db, entity_type)
             EntityModel, _ = get_entity_models(key)
-            query = db.query(EntityModel).filter(EntityModel.id == entity_id.strip())
+            query = db.query(EntityModel).filter(EntityModel.id == _record_id(db, key, entity_id))
             if EntityModel == DynamicEntity:
                 query = query.filter(DynamicEntity.entity_type == key)
             entity = query.first()
@@ -469,22 +477,23 @@ def records_delete(entity_type: str, entity_id: str) -> Dict[str, Any]:
 
     Args:
         entity_type: Slug of the entity type
-        entity_id: Record id
+        entity_id: Record ID such as 'WO-1001', or the long ID
     """
     with get_db_session() as db:
         try:
             key = _verify_entity_type(db, entity_type)
             EntityModel, EventModel = get_entity_models(key)
-            query = db.query(EntityModel).filter(EntityModel.id == entity_id.strip())
+            query = db.query(EntityModel).filter(EntityModel.id == _record_id(db, key, entity_id))
             if EntityModel == DynamicEntity:
                 query = query.filter(DynamicEntity.entity_type == key)
             entity = query.first()
             if not entity:
                 return {"success": False, "error": f"{key} '{entity_id}' not found"}
-            db.query(EventModel).filter(EventModel.entity_id == entity.id).delete(synchronize_session=False)
+            deleted_id = entity.id
+            db.query(EventModel).filter(EventModel.entity_id == deleted_id).delete(synchronize_session=False)
             db.delete(entity)
             db.commit()
-            return {"success": True, "deleted_id": entity_id, "entity_type": key}
+            return {"success": True, "deleted_id": deleted_id, "entity_type": key}
         except Exception as exc:
             return {"success": False, "error": str(exc)}
         except Exception as ex:

@@ -47,6 +47,7 @@ import type {
   WorkflowDefinition,
   Workflow as WorkflowType,
 } from '../../types';
+import { shortId } from '../../lib/recordTitle';
 import { definitionToFlow } from '../workflow-ui/graphUtils';
 import { isConditionKind, isStopKind } from '../workflow-ui/types';
 import { EventEdge } from '../workflow-ui/EventEdge';
@@ -674,7 +675,7 @@ export const WorkflowInstanceVisualizer: React.FC<WorkflowInstanceVisualizerProp
                 Workflow Instance Visualizer
               </h2>
               <span className="font-mono text-xs font-semibold text-gray-600 bg-gray-100 px-2 py-0.5 rounded border border-gray-200">
-                {entityType.toUpperCase()}: {entity.id}
+                {entityType.toUpperCase()}: {shortId(entity)}
               </span>
               {entity.status && (
                 <span className="flex items-center gap-1 rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-700 border border-blue-200">
