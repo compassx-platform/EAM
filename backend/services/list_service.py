@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from backend.models.base import generate_uuid, utc_now
 from backend.models.lists import ListDefinition
+from backend.services.list_details import clean_details, columns_of, keep_details
 
 VALID_KINDS = ("options", "checklist")
 
@@ -166,17 +167,39 @@ def usage(db: Session, list_key: str) -> Dict[str, Any]:
         "form_item_count": len(form_refs),
     }
 
-def save_draft(db: Session, list_key: str, kind: str, items: List[Any], description: str = "") -> ListDefinition:
-    """Create or update the single editable draft for a list_key."""
+def _draft_details(kind: str, details: Optional[Dict[str, Any]], items: List[Any], current: Optional[dict]):
+    if kind != "options":
+        if columns_of(details):
+            raise ValueError("Only an options list can have extra columns.")
+        return None
+    if details is None:
+        return keep_details(current, items)
+    return clean_details(details, items, current)
+
+def save_draft(
+    db: Session,
+    list_key: str,
+    kind: str,
+    items: List[Any],
+    description: str = "",
+    details: Optional[Dict[str, Any]] = None,
+) -> ListDefinition:
+    """Create or update the single editable draft for a list_key.
+
+    Without ``details``, the extra columns the list already has stay as they are.
+    """
     if kind not in VALID_KINDS:
         raise ValueError(f"Invalid list kind '{kind}'. Allowed kinds: {list(VALID_KINDS)}")
 
     normalized = normalize_items(db, kind, items)
     existing = get_draft(db, list_key)
+    current = existing or get_latest_published(db, list_key)
+    extra = _draft_details(kind, details, normalized, current.details if current else None)
     if existing:
         existing.kind = kind
         existing.description = (description or "").strip() or None
         existing.items = normalized
+        existing.details = extra
         return existing
 
     draft = ListDefinition(
@@ -187,6 +210,7 @@ def save_draft(db: Session, list_key: str, kind: str, items: List[Any], descript
         version_label="draft",
         status="draft",
         items=normalized,
+        details=extra,
         created_at=utc_now(),
     )
     db.add(draft)
@@ -200,6 +224,7 @@ def publish_draft(db: Session, draft: ListDefinition) -> ListDefinition:
             latest_pub.kind == draft.kind
             and (latest_pub.description or "").strip() == (draft.description or "").strip()
             and latest_pub.items == draft.items
+            and (latest_pub.details or None) == (draft.details or None)
         ):
             db.delete(draft)
             return latest_pub

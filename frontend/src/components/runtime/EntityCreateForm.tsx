@@ -5,7 +5,7 @@ import { navigate } from '../../lib/router';
 import { isItemVisible, isItemReadOnly, isTabVisible, validationMessages, withWorkflowStatus } from '../../lib/conditions';
 import { cloneFieldValues, withoutStatusVisibility, RECORD_NOTICE_KEY } from '../../lib/cloneRecord';
 import { parseAssetValue } from './AssetPicker';
-import type { EntityField, EntityFormItem, FormTab, ChecklistItem, ResolvedList, VisibilityCondition, ConditionDefinition, Person, PersonGroup, AttachedFile, DocInfo } from '../../types';
+import type { EntityField, EntityFormItem, FormTab, ChecklistItem, ListDetails, ResolvedList, VisibilityCondition, ConditionDefinition, Person, PersonGroup, AttachedFile, DocInfo } from '../../types';
 export type { AttachedFile } from '../../types';
 import { DocumentPickerModal } from '../documents';
 import { AssetPicker } from './AssetPicker';
@@ -15,6 +15,7 @@ import { SafetyPlanField } from './SafetyPlanField';
 import { pickerType } from '../../lib/fieldWidgets';
 import { FieldAffix, fieldAffixText } from '../forms/FieldAffix';
 import { bindFieldChoices, registryFieldLabel } from '../forms/formUtils';
+import { choiceNote, filledBy, filledFields, listFills } from '../../lib/listDetails';
 
 interface EntityCreateFormProps {
   entityType: string;
@@ -33,6 +34,10 @@ interface ResolvedField {
   type: string;
   required: boolean;
   options: string[];
+  /** Extra columns of the list the options come from. */
+  details?: ListDetails | null;
+  /** Shown beside the label instead of the placeholder. */
+  hint?: string;
   /** Tasks when the field is a checklist referencing a published list. */
   checklistItems?: ChecklistItem[];
   placeholder?: string;
@@ -218,6 +223,7 @@ export function EntityCreateForm({ entityType, onBack, sourceId }: EntityCreateF
         type: pickerType(bound.fieldType, registered?.field_type),
         required: Boolean(it.required),
         options,
+        details: list?.details,
         checklistItems,
         placeholder: it.placeholder ?? undefined,
         accept: it.accept ?? undefined,
@@ -252,6 +258,7 @@ export function EntityCreateForm({ entityType, onBack, sourceId }: EntityCreateF
       type: f.field_type,
       required: f.required,
       options,
+      details: f.option_list_key ? resolved[f.option_list_key]?.details : null,
       checklistItems: undefined,
       referenceEntityType:
         f.reference_entity_type ||
@@ -263,13 +270,16 @@ export function EntityCreateForm({ entityType, onBack, sourceId }: EntityCreateF
     };
   };
 
+  const fills = useMemo(() => listFills(items, fields, resolved), [items, fields, resolved]);
+  const filled = filledFields(fills, values);
+
   const handleValueChange = (it: EntityFormItem, val: string) => {
     setValues((prev) => {
       const next = { ...prev, [it.i]: val };
       if (it.fieldName) {
         next[it.fieldName] = val;
       }
-      return next;
+      return { ...next, ...filledBy(fills, it, val, items) };
     });
   };
 
@@ -570,13 +580,14 @@ export function EntityCreateForm({ entityType, onBack, sourceId }: EntityCreateF
                               const def = resolveItem(it);
                               if (!def) return null;
                               const checkText = checkMessageFor(def.name);
+                              const source = filled.get(def.name);
                               return (
                                 <div key={it.i} style={{ gridColumn: `span ${span}` }} className="min-w-0">
                                   <FillCell
-                                    def={def}
+                                    def={source ? { ...def, hint: `Filled from ${registryFieldLabel(source, fields)}` } : def}
                                     value={values[it.i] ?? (it.fieldName ? values[it.fieldName] : '') ?? ''}
                                     itemHeight={it.h}
-                                    readOnly={isReadOnly}
+                                    readOnly={isReadOnly || Boolean(source)}
                                     persons={persons}
                                     personGroups={personGroups}
                                     recordValues={values}
@@ -608,6 +619,7 @@ export function EntityCreateForm({ entityType, onBack, sourceId }: EntityCreateF
                               type: f.field_type,
                               required: f.required,
                               options: fieldOptions(f),
+                              details: f.option_list_key ? resolved[f.option_list_key]?.details : null,
                               referenceEntityType:
                                 f.reference_entity_type ||
                                 (f.field_name === 'assigned_to' ? 'person' : f.field_name === 'owner_group' ? 'person_group' : null),
@@ -703,8 +715,8 @@ const FillCell = forwardRef<HTMLDivElement, {
       <label htmlFor={id} className="flex items-center gap-1.5 text-xs font-semibold text-gray-900">
         <span className="truncate">{def.label || def.name}</span>
         {def.required && <span className="text-red-500">*</span>}
-        {def.placeholder && (
-          <span title={def.placeholder} className="group relative">
+        {(def.hint || def.placeholder) && (
+          <span title={def.hint || def.placeholder} className="group relative">
             <Info className="h-3.5 w-3.5 text-gray-400 cursor-help" />
           </span>
         )}
@@ -789,7 +801,8 @@ function makeInput(
             const isSelected = value === o;
             const parts = o.includes(' | ') ? o.split(' | ') : o.includes(' - ') ? o.split(' - ') : [o];
             const title = parts[0].trim();
-            const desc = parts.length > 1 ? parts.slice(1).join(' - ').trim() : null;
+            const own = parts.length > 1 ? parts.slice(1).join(' - ').trim() : '';
+            const desc = [own, choiceNote(def.details, o)].filter(Boolean).join(' · ');
 
             return (
               <div
@@ -835,6 +848,7 @@ function makeInput(
             const parts = o.includes(' | ') ? o.split(' | ') : o.includes(' - ') ? o.split(' - ') : [o];
             const title = parts[0].trim();
             const desc = parts.length > 1 ? parts.slice(1).join(' - ').trim() : null;
+            const note = choiceNote(def.details, o);
 
             return (
               <label
@@ -852,6 +866,7 @@ function makeInput(
                   className="h-3.5 w-3.5 shrink-0 accent-blue-600"
                 />
                 <span>{title}</span>
+                {note && <span className="text-gray-500">{note}</span>}
               </label>
             );
           })
@@ -964,7 +979,7 @@ function makeInput(
         >
           <option value="">{def.placeholder || 'Select…'}</option>
           {(def.options || []).map((o) => (
-            <option key={o} value={o}>{o}</option>
+            <option key={o} value={o}>{[o, choiceNote(def.details, o)].filter(Boolean).join(' · ')}</option>
           ))}
         </select>
         <Database className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-gray-400" />

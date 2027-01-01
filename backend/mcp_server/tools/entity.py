@@ -24,6 +24,7 @@ from backend.models.workflow import WorkflowDefinition, GateInstance
 from backend.models.forms import EntityForm
 from backend.models.conditions import ConditionDefinition, ConditionVersion
 from backend.models.base import generate_uuid, utc_now
+from backend.services.list_fill import labels_filling, stop_filling
 
 VALID_FIELD_TYPES = FIELD_TYPES
 RESERVED_FIELD_NAMES = {
@@ -69,6 +70,9 @@ def _delete_field_blockers(db, entity_type: str, field_name: str) -> List[str]:
                 label = it.get("label") or it.get("fieldName") or it.get("field_name") or it.get("i") or "form item"
                 blockers.append(f"Form layout item '{label}'")
                 break
+
+        for label in labels_filling(form.layout, fname_lower):
+            blockers.append(f"Form layout item '{label}' fills it from a list")
 
     for wf in db.query(WorkflowDefinition).filter(WorkflowDefinition.entity_type == entity_type.lower()).all():
         defn_str = str(wf.definition or {})
@@ -625,7 +629,7 @@ def _detach_field_from_form(db, entity_type: str, field_name: str) -> None:
             continue
         if field_name in _field_item_names(item):
             continue
-        kept.append(item)
+        kept.append(stop_filling(item, field_name))
     form.layout = kept
     flag_modified(form, "layout")
 

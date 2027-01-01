@@ -5,6 +5,7 @@ from backend.models.entities import get_entity_models
 from backend.models.workflow import WorkflowDefinition
 from backend.services.condition_evaluator import evaluate_condition_ids, ConditionEvaluationResult
 from backend.services.command_handler import _resolve_transition_target, NoConditionSatisfiedError
+from backend.services.list_fill import with_list_values
 
 def simulate_transition(
     db: Session,
@@ -44,10 +45,12 @@ def simulate_transition(
                 workflow_version = entity.workflow_version
             # Merge existing fields with overrides
             merged_fields = dict(entity.custom_fields or {})
-            merged_fields.update(custom_fields)
+            if custom_fields:
+                merged_fields.update(with_list_values(db, entity_type, merged_fields, custom_fields))
             custom_fields = merged_fields
     else:
         current_stage = None
+        custom_fields = with_list_values(db, entity_type, {}, custom_fields)
 
     published_wf = (
         db.query(WorkflowDefinition)

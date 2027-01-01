@@ -20,6 +20,7 @@ from backend.services.command_handler import (
     ConditionFailedError,
 )
 from backend.services.field_validator import validate_custom_fields, FieldValidationError
+from backend.services.list_fill import with_list_values
 from backend.models.base import utc_now
 from backend.services.simulator import simulate_transition
 from backend.services.projector import rebuild_entity_from_events
@@ -446,7 +447,7 @@ def records_update(
             if not entity:
                 return {"success": False, "error": f"{key} '{entity_id}' not found"}
             merged = dict(entity.custom_fields or {})
-            merged.update(custom_fields or {})
+            merged.update(with_list_values(db, key, merged, custom_fields))
             entity.custom_fields = validate_custom_fields(
                 db=db,
                 entity_type=key,

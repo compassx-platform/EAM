@@ -20,6 +20,7 @@ import {
   Code2,
   History,
   Loader2,
+  CornerDownRight,
 } from 'lucide-react';
 import type {
   EntityFormItem,
@@ -36,7 +37,9 @@ import { listDocumentFolders } from '../../api/documents';
 import { api } from '../../api/client';
 import { FormConditionSelector } from './FormConditionSelector';
 import { catalogLabel } from '../../lib/catalogTargets';
-import { minRowsForItem, registryFieldLabel, supportsInputAffix } from './formUtils';
+import { canFill, fillFieldsOf } from '../../lib/listDetails';
+import { FillFieldsDialog } from './FillFieldsDialog';
+import { bindFieldChoices, minRowsForItem, registryFieldLabel, supportsInputAffix } from './formUtils';
 
 interface FormInspectorProps {
   selectedItem: EntityFormItem | null;
@@ -1181,7 +1184,7 @@ export function FormInspector({
 }: FormInspectorProps) {
   // Modal state tracker
   const [activeModal, setActiveModal] = useState<
-    'visibility' | 'custom_options' | 'file_rules' | 'general_settings' | 'table_config' | null
+    'visibility' | 'custom_options' | 'file_rules' | 'general_settings' | 'table_config' | 'fill_fields' | null
   >(null);
   const [modalAnchorY, setModalAnchorY] = useState<number | null>(null);
   const [optionsPickerOpen, setOptionsPickerOpen] = useState(false);
@@ -1541,6 +1544,25 @@ export function FormInspector({
 
   const resolved = selectedItem.optionsList ? resolvedLists[selectedItem.optionsList] : null;
 
+  // Extra columns of the list that a one-choice field shows, and the fields they fill
+  const registeredField = fields.find((field) => field.field_name === selectedItem.fieldName);
+  const shownList = bindFieldChoices(selectedItem, registeredField).optionsList;
+  const listDetails = ['dropdown', 'selection'].includes(fieldType) && shownList ? resolvedLists[shownList]?.details : null;
+  const fillPairs = Object.entries(fillFieldsOf(selectedItem)).map(([column, target]) => {
+    const source = listDetails?.columns.find((entry) => entry.key === column);
+    const field = fields.find((entry) => entry.field_name === target);
+    return {
+      column,
+      text: `${source?.label ?? column} → ${(field?.label || '').trim() || target}`,
+      works: Boolean(source) && canFill(source.type, field?.field_type),
+    };
+  });
+  const openFillFields = (e: React.MouseEvent<HTMLButtonElement>) => {
+    const box = e.currentTarget.getBoundingClientRect();
+    setModalAnchorY(box.top + box.height / 2);
+    setActiveModal('fill_fields');
+  };
+
   // Configuration check states
   const hasOptions = Boolean(
     selectedItem.optionsList || (selectedItem.options && selectedItem.options.length > 0)
@@ -1807,6 +1829,7 @@ export function FormInspector({
                             onPatchItem(selectedItem.i, {
                               optionsList: l.list_key,
                               hiddenOptions: [],
+                              fillFields: {},
                             });
                             onEnsureResolved([l.list_key]);
                           }}
@@ -1836,6 +1859,7 @@ export function FormInspector({
                                   ? selectedItem.options
                                   : ['Option 1', 'Option 2'],
                                 hiddenOptions: [],
+                                fillFields: {},
                               });
                             }}
                             className="flex w-full items-center gap-1.5 rounded px-2 py-1.5 text-left font-medium text-blue-600 hover:bg-blue-50"
@@ -1864,9 +1888,10 @@ export function FormInspector({
                           ? selectedItem.options
                           : ['Option 1', 'Option 2'],
                         hiddenOptions: [],
+                        fillFields: {},
                       });
                     } else {
-                      onPatchItem(selectedItem.i, { optionsList: val, hiddenOptions: [] });
+                      onPatchItem(selectedItem.i, { optionsList: val, hiddenOptions: [], fillFields: {} });
                       onEnsureResolved([val]);
                     }
                   }}
@@ -1921,6 +1946,7 @@ export function FormInspector({
                       options: [],
                       optionsList: null,
                       hiddenOptions: [],
+                      fillFields: {},
                     })
                   }
                   title="Remove options configuration"
@@ -1946,6 +1972,68 @@ export function FormInspector({
                   className="font-medium text-blue-600 hover:underline"
                 >
                   Edit visibility
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* -------------------------------------------------------------------
+            High-Level Section 1C: Fields Filled From The List (Progressive 1-Level)
+        ------------------------------------------------------------------- */}
+        {(listDetails || fillPairs.length > 0) && (
+          <div className="flex flex-col gap-2 border-t border-gray-100 pt-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5">
+                <CornerDownRight className="h-3.5 w-3.5 text-gray-500" />
+                <span className="text-[11px] font-bold uppercase tracking-wider text-gray-700">
+                  Fill Other Fields
+                </span>
+                <InfoTooltip text="Copies the other columns of the chosen row into fields of the record. People cannot change a filled value on the form." />
+              </div>
+
+              {fillPairs.length === 0 && (
+                <button
+                  type="button"
+                  onClick={openFillFields}
+                  title="Choose the fields to fill"
+                  className="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700 transition-colors"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
+            {fillPairs.length > 0 && (
+              <div className="flex items-start gap-1.5">
+                <ul className="flex min-w-0 flex-1 flex-col gap-1 px-1 py-0.5 text-xs text-gray-600">
+                  {fillPairs.map((pair) => (
+                    <li
+                      key={pair.column}
+                      title={pair.works ? undefined : 'This column or field has changed, so nothing is filled. Choose it again or remove it.'}
+                      className={`truncate ${pair.works ? '' : 'text-amber-700'}`}
+                    >
+                      {pair.text}
+                    </li>
+                  ))}
+                </ul>
+                {listDetails && (
+                  <button
+                    type="button"
+                    onClick={openFillFields}
+                    title="Choose the fields to fill"
+                    className="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700 transition-colors"
+                  >
+                    <MoreVertical className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onPatchItem(selectedItem.i, { fillFields: {} })}
+                  title="Stop filling other fields"
+                  className="rounded p-1 text-gray-400 hover:bg-red-50 hover:text-red-600 transition-colors"
+                >
+                  <Minus className="h-3.5 w-3.5" />
                 </button>
               </div>
             )}
@@ -2205,6 +2293,18 @@ export function FormInspector({
           hiddenOptions={selectedItem.hiddenOptions ?? []}
           anchorY={modalAnchorY}
           onSave={(hidden) => onPatchItem(selectedItem.i, { hiddenOptions: hidden })}
+          onClose={() => setActiveModal(null)}
+        />
+      )}
+
+      {activeModal === 'fill_fields' && listDetails && (
+        <FillFieldsDialog
+          item={selectedItem}
+          items={allItems}
+          fields={fields}
+          details={listDetails}
+          anchorY={modalAnchorY}
+          onChange={(fillFields) => onPatchItem(selectedItem.i, { fillFields })}
           onClose={() => setActiveModal(null)}
         />
       )}

@@ -21,6 +21,7 @@ import type {
   FormVersion,
   OptionListSummary,
   ListDefinition,
+  ListDetails,
   ResolvedList,
   ListKind,
   ChecklistItem,
@@ -378,6 +379,8 @@ export const api = {
             options_list: it.optionsList ?? (it as any).options_list ?? null,
             hiddenOptions: it.hiddenOptions ?? (it as any).hidden_options ?? [],
             hidden_options: it.hiddenOptions ?? (it as any).hidden_options ?? [],
+            fillFields: it.fillFields ?? it.fill_fields ?? {},
+            fill_fields: it.fillFields ?? it.fill_fields ?? {},
             groupId: it.groupId ?? (it as any).group_id ?? (isGroup ? it.i : null),
             group_id: it.groupId ?? (it as any).group_id ?? (isGroup ? it.i : null),
             groupTitle: it.groupTitle ?? (it as any).group_title ?? (isGroup ? (it.label || 'Group') : null),
@@ -430,6 +433,7 @@ export const api = {
     kind: ListKind;
     description?: string;
     items: Array<string | ChecklistItem>;
+    details?: ListDetails;
   }): Promise<ListDefinition> {
     return request<ListDefinition>('/lists/draft', { method: 'POST', body: JSON.stringify(input) });
   },

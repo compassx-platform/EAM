@@ -77,6 +77,7 @@ def ensure_schema_compatibility(db: Session) -> None:
     _ensure_column(db, "entity_type_definition", "children", "children JSON")
     _ensure_column(db, "entity_type_definition", "list_columns", "list_columns JSON")
     _ensure_column(db, "entity_type_definition", "validation_conditions", "validation_conditions JSON")
+    _ensure_column(db, "option_list", "details", "details JSON")
     _ensure_column(db, "report_layout", "paper_size", "paper_size VARCHAR(10) DEFAULT 'a4'")
     _ensure_column(db, "report_layout", "orientation", "orientation VARCHAR(10) DEFAULT 'portrait'")
     _ensure_column(db, "entity_type_version", "statuses", "statuses JSON")

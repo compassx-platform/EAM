@@ -17,10 +17,20 @@ import {
   Calendar,
 } from 'lucide-react';
 import { api } from '../../api/client';
-import type { ChecklistItem, ListDefinition, ListKind } from '../../types';
+import type { ChecklistItem, ListColumn, ListColumnType, ListDefinition, ListDetails, ListKind } from '../../types';
 
-const INPUT =
-  'w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-sm text-gray-800 placeholder:text-gray-300 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500';
+const INPUT_BASE =
+  'rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-sm text-gray-800 placeholder:text-gray-300 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500';
+const INPUT = `w-full ${INPUT_BASE}`;
+const ADD_BUTTON =
+  'flex items-center gap-1 whitespace-nowrap rounded-md border border-dashed border-gray-300 px-2 py-1 text-xs font-medium text-gray-500 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700';
+
+const PLAIN_NUMBER = /^[+-]?(\d+(\.\d*)?|\.\d+)$/;
+
+/** A column on screen. A new one has no key until the list is saved. */
+interface EditorColumn extends ListColumn {
+  id: string;
+}
 
 function freshKey() {
   return Math.random().toString(36).slice(2, 10);
@@ -30,13 +40,25 @@ function freshKeys(count: number) {
   return Array.from({ length: count }, freshKey);
 }
 
+/** A readable key for a new column, such as "weight". */
+function columnKey(label: string, taken: Set<string>) {
+  const base =
+    label.trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'column';
+  let key = base;
+  for (let n = 2; taken.has(key); n += 1) key = `${base}_${n}`;
+  return key;
+}
+
 function DragHandle({
   index,
   dragging,
+  steady = false,
   onDragStart,
 }: {
   index: number;
   dragging: boolean;
+  /** Keeps its width while hidden, so the columns of a row stay under their names. */
+  steady?: boolean;
   onDragStart: (index: number, event: DragEvent) => void;
 }) {
   return (
@@ -44,7 +66,7 @@ function DragHandle({
       draggable
       onDragStart={(event) => onDragStart(index, event)}
       className={`shrink-0 cursor-grab overflow-hidden text-gray-400 transition-all active:cursor-grabbing ${
-        dragging ? 'w-4 opacity-100' : 'w-0 opacity-0 group-hover:w-4 group-hover:opacity-100'
+        dragging ? 'w-4 opacity-100' : `${steady ? 'w-4' : 'w-0 group-hover:w-4'} opacity-0 group-hover:opacity-100`
       }`}
       title="Drag to reorder"
       aria-label="Drag to reorder"
@@ -69,6 +91,13 @@ export function ListEditor({ listKey, onBack, onChanged }: ListEditorProps) {
   const [description, setDescription] = useState('');
   const [items, setItems] = useState<Array<string | ChecklistItem>>([]);
   const [rowKeys, setRowKeys] = useState<string[]>([]);
+  const [columns, setColumns] = useState<EditorColumn[]>([]);
+  /** Values of the extra columns as they were typed, by row key and column id. */
+  const [cells, setCells] = useState<Record<string, Record<string, string>>>({});
+  /** Rows of the kind that is not on screen, so changing the kind and back loses nothing. */
+  const otherRows = useRef<Partial<Record<ListKind, { items: typeof items; rowKeys: string[] }>>>({});
+  /** The list this screen has saved. A new list may not replace another one that exists. */
+  const savedKey = useRef(isNew ? null : listKey);
   const itemsRef = useRef(items);
   const keysRef = useRef(rowKeys);
   const draggingKey = useRef<string | null>(null);
@@ -84,6 +113,19 @@ export function ListEditor({ listKey, onBack, onChanged }: ListEditorProps) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
 
+  const showRows = (list: ListDefinition) => {
+    const keys = freshKeys(list.items.length);
+    setKind(list.kind);
+    setItems(list.items);
+    setRowKeys(keys);
+    setColumns((list.details?.columns ?? []).map((column) => ({ ...column, id: column.key })));
+    setCells(Object.fromEntries(list.items.map((item, idx) => {
+      const row = typeof item === 'string' ? list.details?.rows[item] ?? {} : {};
+      return [keys[idx], Object.fromEntries(Object.entries(row).map(([id, value]) => [id, String(value)]))];
+    })));
+    otherRows.current = {};
+  };
+
   useEffect(() => {
     if (isNew) return;
     let cancelled = false;
@@ -91,10 +133,8 @@ export function ListEditor({ listKey, onBack, onChanged }: ListEditorProps) {
       try {
         const list = await api.getList(listKey);
         if (cancelled) return;
-        setKind(list.kind);
+        showRows(list);
         setDescription(list.description ?? '');
-        setItems(list.items);
-        setRowKeys(freshKeys(list.items.length));
         const [vers, use] = await Promise.all([
           api.listListVersions(listKey).catch(() => []),
           api.getListUsage(listKey).catch(() => null),
@@ -136,11 +176,10 @@ export function ListEditor({ listKey, onBack, onChanged }: ListEditorProps) {
   }, [versions]);
 
   const handleRestoreVersionItems = (snap: ListDefinition) => {
-    setItems(snap.items);
-    setRowKeys(freshKeys(snap.items.length));
-    setKind(snap.kind);
+    showRows(snap);
     if (snap.description) setDescription(snap.description);
     setHistoryOpen(false);
+    setErr(null);
     flash('ok', `Restored items from ${snap.version_label} into draft.`);
   };
 
@@ -149,9 +188,38 @@ export function ListEditor({ listKey, onBack, onChanged }: ListEditorProps) {
   };
 
   const addOption = () => {
-    const n = optionItems.length;
-    setItems((prev) => [...prev, `Option ${n + 1}`]);
+    let n = optionItems.length + 1;
+    while (optionItems.includes(`Option ${n}`)) n += 1;
+    setItems((prev) => [...prev, `Option ${n}`]);
     setRowKeys((prev) => [...prev, freshKey()]);
+  };
+
+  const changeKind = (next: ListKind) => {
+    otherRows.current[kind] = { items, rowKeys };
+    setItems(otherRows.current[next]?.items ?? []);
+    setRowKeys(otherRows.current[next]?.rowKeys ?? []);
+    setKind(next);
+  };
+
+  const addColumn = () => {
+    setColumns((prev) => [...prev, { id: freshKey(), key: '', label: '', type: 'number' }]);
+  };
+
+  const setColumn = (id: string, patch: Partial<EditorColumn>) => {
+    setColumns((prev) => prev.map((column) => (column.id === id ? { ...column, ...patch } : column)));
+  };
+
+  const cellText = (idx: number, column: EditorColumn) => cells[rowKeys[idx]]?.[column.id] ?? '';
+
+  const setCell = (idx: number, column: EditorColumn, value: string) => {
+    const rowKey = rowKeys[idx];
+    setCells((prev) => ({ ...prev, [rowKey]: { ...prev[rowKey], [column.id]: value } }));
+  };
+
+  const removeColumn = (column: EditorColumn) => {
+    const used = rowKeys.some((_, idx) => cellText(idx, column).trim());
+    if (used && !window.confirm(`Remove the column "${column.label}" and its values?`)) return;
+    setColumns((prev) => prev.filter((other) => other.id !== column.id));
   };
 
   const removeAt = (idx: number) => {
@@ -208,24 +276,78 @@ export function ListEditor({ listKey, onBack, onChanged }: ListEditorProps) {
     setRowKeys((prev) => [...prev, freshKey()]);
   };
 
+  /** Problems the server cannot see, because values are sent by option name. */
+  const rowProblem = (): string | null => {
+    if (kind !== 'options' || columns.length === 0) return null;
+    const names = optionItems.map((name) => name.trim());
+    const repeated = names.find((name, idx) => name && names.indexOf(name) !== idx);
+    if (repeated) return `Two options are named "${repeated}". Give each one its own name.`;
+    const unnamed = names.some((name, idx) => !name && columns.some((column) => cellText(idx, column).trim()));
+    return unnamed ? 'A row has values but no option name.' : null;
+  };
+
+  const detailsToSave = (keyed: EditorColumn[]): ListDetails => {
+    const rows: ListDetails['rows'] = {};
+    optionItems.forEach((name, idx) => {
+      const row = keyed
+        .map((column) => [column.key, cellText(idx, column).trim()])
+        .filter(([, value]) => value);
+      if (name.trim() && row.length > 0) rows[name.trim()] = Object.fromEntries(row);
+    });
+    return { columns: keyed.map(({ key: id, label, type }) => ({ key: id, label, type })), rows };
+  };
+
+  const listExists = (listName: string) =>
+    api.getList(listName).then(
+      () => true,
+      (e) => {
+        if (e.status === 404) return false;
+        throw e;
+      },
+    );
+
+  /** Saves what is on screen as the draft. Returns the list key, or null when something must be fixed first. */
+  const saveList = async (): Promise<string | null> => {
+    const finalKey = key.trim().toLowerCase();
+    const problem = finalKey ? rowProblem() : 'list_key is required.';
+    if (problem) {
+      setErr(problem);
+      return null;
+    }
+    if (isNew && finalKey !== savedKey.current && (await listExists(finalKey))) {
+      setErr(`The list "${finalKey}" already exists. Open it from Lists to change it.`);
+      return null;
+    }
+    const submitted = items
+      .map((it) => (typeof it === 'string' ? it.trim() : { ...it, label: it.label.trim() }))
+      .filter((it) => (typeof it === 'string' ? it : it.label));
+    const taken = new Set(columns.map((column) => column.key));
+    const keyed = columns.map((column) => {
+      if (column.key) return column;
+      const fresh = { ...column, key: columnKey(column.label, taken) };
+      taken.add(fresh.key);
+      return fresh;
+    });
+    await api.saveListDraft({
+      list_key: finalKey,
+      kind,
+      description,
+      items: submitted,
+      details: kind === 'options' ? detailsToSave(keyed) : undefined,
+    });
+    savedKey.current = finalKey;
+    const keyById = new Map(keyed.map((column) => [column.id, column.key]));
+    setColumns((prev) => prev.map((column) => ({ ...column, key: keyById.get(column.id) ?? column.key })));
+    return finalKey;
+  };
+
   const saveDraft = async () => {
     setSaving(true);
     setErr(null);
+    setNotice(null);
     try {
-      const finalKey = key.trim().toLowerCase();
-      if (!finalKey) {
-        setErr('list_key is required.');
-        return;
-      }
-      const submitted = items
-        .map((it) => (typeof it === 'string' ? it.trim() : { ...it, label: it.label.trim() }))
-        .filter((it) => (typeof it === 'string' ? it : it.label));
-      const res = await api.saveListDraft({
-        list_key: finalKey,
-        kind,
-        description,
-        items: submitted,
-      });
+      const finalKey = await saveList();
+      if (!finalKey) return;
       if (isNew) {
         onBack();
         return;
@@ -244,12 +366,25 @@ export function ListEditor({ listKey, onBack, onChanged }: ListEditorProps) {
   const doPublish = async () => {
     setPublishing(true);
     setErr(null);
+    setNotice(null);
     try {
-      const res = await api.publishList(key);
-      setNotice({ kind: 'ok', text: `Published "${res.list.list_key}" as ${res.list.version_label}.` });
+      const finalKey = await saveList();
+      if (!finalKey) return;
+      const res = await api.publishList(finalKey).catch((e: Error) => {
+        throw new Error(`The draft is saved, but it was not published. ${e.message}`);
+      });
       onChanged();
-      void api.listListVersions(key).then(setVersions).catch(() => {});
-      setVersions((v) => [res.list, ...v]);
+      if (isNew) {
+        onBack();
+        return;
+      }
+      const before = versions.find((v) => v.status === 'published')?.version_label;
+      const now = res.list.version_label;
+      setNotice({
+        kind: 'ok',
+        text: now === before ? `Nothing changed, so "${finalKey}" stays at ${now}.` : `Published "${finalKey}" as ${now}.`,
+      });
+      void api.listListVersions(finalKey).then(setVersions).catch(() => {});
     } catch (e: any) {
       setErr(e.message);
     } finally {
@@ -270,6 +405,10 @@ export function ListEditor({ listKey, onBack, onChanged }: ListEditorProps) {
       setDeleting(false);
     }
   };
+
+  // The names of the columns and the rows share one grid, so they line up. Many columns scroll sideways.
+  const rowWidth = columns.length > 0 ? { minWidth: `${14 + columns.length * 8}rem` } : undefined;
+  const rowGrid = { gridTemplateColumns: `minmax(0, 2fr) ${'minmax(0, 1fr) '.repeat(columns.length)}` };
 
   const itemValid =
     kind === 'options'
@@ -346,7 +485,7 @@ export function ListEditor({ listKey, onBack, onChanged }: ListEditorProps) {
               </div>
               <div className="flex flex-col gap-1">
                 <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400">Kind</label>
-                <select value={kind} onChange={(e) => setKind(e.target.value as ListKind)} className={INPUT}>
+                <select value={kind} onChange={(e) => changeKind(e.target.value as ListKind)} className={INPUT}>
                   <option value="options">Options (select / dropdown)</option>
                   <option value="checklist">Checklist (pre-work tasks)</option>
                 </select>
@@ -363,21 +502,68 @@ export function ListEditor({ listKey, onBack, onChanged }: ListEditorProps) {
             </div>
 
             <div className="rounded-md border border-gray-200 bg-gray-50 p-3">
-              <div className="mb-2 flex items-center justify-between">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">
                 <span className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-gray-400">
                   {kind === 'options' ? <ListChecks className="h-3.5 w-3.5" /> : <CheckSquare className="h-3.5 w-3.5" />}
                   {kind === 'options' ? 'Options' : 'Checklist items'}
                 </span>
-                <button
-                  onClick={kind === 'options' ? addOption : addChecklistItem}
-                  className="flex items-center gap-1 rounded-md border border-dashed border-gray-300 px-2 py-1 text-xs font-medium text-gray-500 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
-                >
-                  <Plus className="h-3.5 w-3.5" /> Add
-                </button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {kind === 'options' && (
+                    <button
+                      onClick={addColumn}
+                      title="Keep another value with every option. Forms show it and can copy it to other fields."
+                      className={ADD_BUTTON}
+                    >
+                      <Plus className="h-3.5 w-3.5" /> Add column
+                    </button>
+                  )}
+                  <button onClick={kind === 'options' ? addOption : addChecklistItem} className={ADD_BUTTON}>
+                    <Plus className="h-3.5 w-3.5" /> Add
+                  </button>
+                </div>
               </div>
 
               {kind === 'options' ? (
-                <div className="flex flex-col gap-1.5">
+                <div className={`flex flex-col gap-1.5 ${columns.length > 0 ? 'overflow-x-auto pb-0.5' : ''}`}>
+                  {columns.length > 0 && (
+                    <div className="flex items-start gap-1.5" style={rowWidth}>
+                      <span className="w-4 shrink-0" />
+                      <div className="grid min-w-0 flex-1 gap-1.5" style={rowGrid}>
+                        <span className="border border-transparent px-2.5 text-[11px] font-semibold text-gray-700">Option</span>
+                        {columns.map((column) => (
+                          <div key={column.id}>
+                            <input
+                              value={column.label}
+                              autoFocus={!column.key}
+                              onChange={(e) => setColumn(column.id, { label: e.target.value })}
+                              placeholder="Column name"
+                              aria-label="Column name"
+                              className="block w-full rounded border border-transparent bg-transparent px-2.5 text-[11px] font-semibold text-gray-700 placeholder:text-gray-400 hover:border-gray-300 focus:border-blue-500 focus:bg-white focus:outline-none"
+                            />
+                            <div className="flex items-center justify-between pl-1.5">
+                              <select
+                                value={column.type}
+                                onChange={(e) => setColumn(column.id, { type: e.target.value as ListColumnType })}
+                                aria-label={`Type of ${column.label || 'the column'}`}
+                                className="rounded bg-transparent text-[11px] text-gray-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                              >
+                                <option value="number">Number</option>
+                                <option value="text">Text</option>
+                              </select>
+                              <button
+                                onClick={() => removeColumn(column)}
+                                className="rounded p-0.5 text-gray-400 hover:bg-red-50 hover:text-red-600"
+                                title="Remove column"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                      <span className="w-[26px] shrink-0" />
+                    </div>
+                  )}
                   {optionItems.length === 0 && (
                     <p className="rounded-md border border-dashed border-gray-200 px-3 py-2 text-xs text-gray-400">
                       No options yet — click <strong>Add</strong> to create the first one.
@@ -386,6 +572,7 @@ export function ListEditor({ listKey, onBack, onChanged }: ListEditorProps) {
                   {optionItems.map((o, idx) => (
                     <div
                       key={rowKeys[idx] ?? idx}
+                      style={rowWidth}
                       className={`group flex items-center gap-1.5 rounded-md ${dragIndex === idx ? 'relative z-10 bg-white shadow-md ring-1 ring-blue-300' : ''}`}
                       onDragOver={(event) => placeDragged(idx, event)}
                       onDrop={(event) => {
@@ -394,15 +581,39 @@ export function ListEditor({ listKey, onBack, onChanged }: ListEditorProps) {
                       }}
                       onDragEnd={endDrag}
                     >
-                      <DragHandle index={idx} dragging={dragIndex === idx} onDragStart={startDrag} />
-                      <input
-                        value={o}
-                        onChange={(e) => setOption(idx, e.target.value)}
-                        className={`${INPUT} flex-1`}
+                      <DragHandle
+                        index={idx}
+                        dragging={dragIndex === idx}
+                        steady={columns.length > 0}
+                        onDragStart={startDrag}
                       />
+                      <div className="grid min-w-0 flex-1 gap-1.5" style={rowGrid}>
+                        <input
+                          value={o}
+                          onChange={(e) => setOption(idx, e.target.value)}
+                          aria-label="Option name"
+                          className={INPUT}
+                        />
+                        {columns.map((column) => {
+                          const value = cellText(idx, column);
+                          const wrong = column.type === 'number' && value.trim() !== '' && !PLAIN_NUMBER.test(value.trim());
+                          return (
+                            <input
+                              key={column.id}
+                              value={value}
+                              onChange={(e) => setCell(idx, column, e.target.value)}
+                              inputMode={column.type === 'number' ? 'decimal' : undefined}
+                              aria-label={`${column.label || 'Value'} of ${o}`}
+                              aria-invalid={wrong}
+                              title={wrong ? 'Use a plain number, such as 12 or 7.5' : undefined}
+                              className={`${INPUT} ${wrong ? 'border-red-400!' : ''}`}
+                            />
+                          );
+                        })}
+                      </div>
                       <button
                         onClick={() => removeAt(idx)}
-                        className="rounded-md p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-600"
+                        className="shrink-0 rounded-md p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-600"
                         title="Remove option"
                       >
                         <X className="h-3.5 w-3.5" />
@@ -433,7 +644,7 @@ export function ListEditor({ listKey, onBack, onChanged }: ListEditorProps) {
                         value={c.label}
                         onChange={(e) => setChecklistItem(idx, { label: e.target.value })}
                         placeholder="Task description"
-                        className={`${INPUT} flex-1 border-0 focus:ring-0`}
+                        className={`${INPUT_BASE} min-w-0 flex-1 border-0 focus:ring-0`}
                       />
                       <label className="flex shrink-0 cursor-pointer items-center gap-1 text-[11px] text-gray-500">
                         <input
@@ -448,7 +659,7 @@ export function ListEditor({ listKey, onBack, onChanged }: ListEditorProps) {
                         value={c.assigned_role ?? ''}
                         onChange={(e) => setChecklistItem(idx, { assigned_role: e.target.value || null })}
                         placeholder="role (optional)"
-                        className={`${INPUT} w-32 shrink-0 border-0 focus:ring-0`}
+                        className={`${INPUT_BASE} w-32 shrink-0 border-0 focus:ring-0`}
                       />
                       <button
                         onClick={() => removeAt(idx)}
@@ -482,7 +693,7 @@ export function ListEditor({ listKey, onBack, onChanged }: ListEditorProps) {
             <div className="flex flex-wrap items-center gap-2 border-t border-gray-100 pt-3">
               <button
                 onClick={saveDraft}
-                disabled={saving || !itemValid}
+                disabled={saving || publishing || !itemValid}
                 title={itemValid ? 'Save the editable draft' : 'Add at least one valid item first'}
                 className="flex items-center gap-1.5 rounded-md bg-blue-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-800 disabled:opacity-50"
               >
@@ -492,7 +703,7 @@ export function ListEditor({ listKey, onBack, onChanged }: ListEditorProps) {
               <button
                 onClick={doPublish}
                 disabled={publishing || saving || !itemValid}
-                title="Validate and publish the draft as a new immutable version"
+                title="Save and publish what is on screen as a new immutable version"
                 className="flex items-center gap-1.5 rounded-md border border-emerald-300 px-3 py-1.5 text-sm font-medium text-emerald-700 hover:bg-emerald-50 disabled:opacity-50"
               >
                 {publishing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Rocket className="h-4 w-4" />}

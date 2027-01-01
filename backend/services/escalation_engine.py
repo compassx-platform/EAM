@@ -12,6 +12,7 @@ from backend.services.command_handler import propose_transition, _load_workflow
 from backend.services.notification_service import dispatch_notification
 from backend.services.escalation_service import check_and_escalate_overdue_tasks
 from backend.services.escalation_schedule import escalation_is_due
+from backend.services.list_fill import with_list_values
 
 logger = logging.getLogger("escalation_engine")
 
@@ -289,7 +290,9 @@ def execute_single_escalation(db: Session, escalation: EscalationDefinition, now
                                 p.workflow_stage = value
                             else:
                                 updated_fields = dict(p.custom_fields or {})
-                                updated_fields[field_name] = value
+                                updated_fields.update(
+                                    with_list_values(db, p.entity_type, updated_fields, {field_name: value})
+                                )
                                 p.custom_fields = updated_fields
                                 fields = updated_fields
                                 flag_modified(p, "custom_fields")

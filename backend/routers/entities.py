@@ -18,6 +18,7 @@ from backend.services.command_handler import (
 )
 from backend.models.base import utc_now
 from backend.services.field_validator import FieldValidationError, validate_custom_fields
+from backend.services.list_fill import with_list_values
 from backend.services.simulator import simulate_transition
 from backend.services.projector import rebuild_entity_from_events
 from backend.services.actor import resolve_actor_roles
@@ -327,7 +328,7 @@ def update_entity_fields_endpoint(
         raise HTTPException(status_code=404, detail=f"{key} '{id}' not found")
     
     current_fields = dict(entity.custom_fields or {})
-    current_fields.update(req.custom_fields)
+    current_fields.update(with_list_values(db, key, current_fields, req.custom_fields))
     try:
         validated_fields = validate_custom_fields(
             db=db,

@@ -12,6 +12,7 @@ from backend.models.field_registry import (
 from backend.models.forms import EntityForm
 from backend.models.workflow import WorkflowDefinition
 from backend.models.conditions import ConditionDefinition
+from backend.services.list_fill import labels_filling
 
 router = APIRouter(prefix="/fields", tags=["Entity Fields Registry"])
 
@@ -100,6 +101,9 @@ def _delete_blockers(db: Session, entity_type: str, field_name: str) -> List[str
                 label = it.get("label") or it.get("fieldName") or it.get("field_name") or it.get("i") or "form item"
                 blockers.append(f"Form layout item '{label}'")
                 break
+
+        for label in labels_filling(form.layout, fname_lower):
+            blockers.append(f"Form layout item '{label}' fills it from a list")
 
         for it in form.layout:
             vis = it.get("visibilityCondition") or it.get("visibility_condition")

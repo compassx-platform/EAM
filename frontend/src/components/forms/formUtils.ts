@@ -265,6 +265,8 @@ export function normalizeFormLayout(rawItems: any[], cols: number = 12): EntityF
       options_list: undefined,
       hiddenOptions: it.hiddenOptions ?? it.hidden_options ?? [],
       hidden_options: undefined,
+      fillFields: it.fillFields ?? it.fill_fields ?? undefined,
+      fill_fields: undefined,
       groupId: it.groupId ?? it.group_id ?? (isGroup ? it.i : null),
       group_id: undefined,
       groupTitle: it.groupTitle ?? it.group_title ?? (isGroup ? (it.label || 'Group') : null),

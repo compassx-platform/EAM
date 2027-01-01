@@ -27,6 +27,7 @@ from backend.models.entities import get_entity_models
 from backend.services.command_handler import create_entity, propose_transition, CommandError
 from backend.services.expression import render_template, render_template_mapping
 from backend.services.field_validator import validate_custom_fields
+from backend.services.list_fill import with_list_values
 
 SYSTEM_ACTOR_ID = "system:workflow-engine"
 
@@ -193,6 +194,7 @@ def update_entity_fields(
         raise CommandError("entity_not_found", f"{entity_type} with ID '{entity_id}' not found")
 
     merged = dict(entity.custom_fields or {})
+    fields_delta = with_list_values(db, entity_type, merged, fields_delta)
     merged.update(fields_delta)
     cleaned = validate_custom_fields(db=db, entity_type=entity_type, custom_fields=merged, is_create=False)
 
@@ -408,6 +410,7 @@ def execute_actions(
             elif atype == "set_value":
                 fields = params.get("fields") or {}
                 delta = {key: _resolve_value(value, custom_fields) if isinstance(value, str) else value for key, value in fields.items()}
+                delta = with_list_values(db, entity_type, custom_fields, delta)
                 update_entity_fields(
                     db, entity_type=entity_type, entity_id=entity_id, fields_delta=delta,
                     reason=f"Set value on {entity_type} '{entity_id}'", commit=commit,

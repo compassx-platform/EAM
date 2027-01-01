@@ -479,6 +479,9 @@ export interface EntityFormItem {
   /** Options or checklist items hidden on this specific form. */
   hiddenOptions?: string[];
   hidden_options?: string[];
+  /** Column of the shared list, and the field its value fills when a row is chosen. */
+  fillFields?: Record<string, string>;
+  fill_fields?: Record<string, string>;
   /** Group membership for grouped fields. */
   groupId?: string | null;
   group_id?: string | null;
@@ -657,6 +660,21 @@ export interface HeaderDesign extends HeaderLine {
 
 export type ListKind = 'options' | 'checklist';
 
+export type ListColumnType = 'text' | 'number';
+
+export interface ListColumn {
+  /** Stays the same when the column is renamed. */
+  key: string;
+  label: string;
+  type: ListColumnType;
+}
+
+/** Extra columns of an options list. Values are kept by option, then by column key. A blank value is left out. */
+export interface ListDetails {
+  columns: ListColumn[];
+  rows: Record<string, Record<string, string | number>>;
+}
+
 export interface OptionListSummary {
   list_key: string;
   kind: ListKind;
@@ -679,6 +697,7 @@ export interface ListDefinition {
   status: 'draft' | 'published' | 'deprecated';
   /** Options kind: string[]; checklist kind: {label, required, assigned_role?}[] */
   items: Array<string | ChecklistItem>;
+  details?: ListDetails | null;
   created_at?: string | null;
   published_at?: string | null;
 }
@@ -694,6 +713,7 @@ export interface ResolvedList {
   kind: ListKind;
   version_label: string;
   items: Array<string | ChecklistItem>;
+  details?: ListDetails | null;
 }
 
 export interface ListUsage {

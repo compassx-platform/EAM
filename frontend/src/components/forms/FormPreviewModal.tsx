@@ -39,6 +39,7 @@ import { DocumentPickerModal } from '../documents';
 import { FieldAffix, fieldAffixText } from './FieldAffix';
 import { AttachmentCard } from './AttachmentCard';
 import { bindFieldChoices, FORM_GRID_MARGIN, registryFieldLabel } from './formUtils';
+import { choiceNote, filledBy, filledFields, listFills } from '../../lib/listDetails';
 import { api } from '../../api/client';
 import {
   isItemVisible,
@@ -165,8 +166,11 @@ export function FormPreviewModal({
 
   const valuesForEvaluation = withWorkflowStatus(values, simulatedStage);
 
-  const handleInputChange = (key: string, val: unknown) => {
-    setValues((prev) => ({ ...prev, [key]: val }));
+  const fills = useMemo(() => listFills(items, fields, resolvedLists), [items, fields, resolvedLists]);
+  const filled = filledFields(fills, values);
+
+  const handleInputChange = (it: EntityFormItem, val: unknown) => {
+    setValues((prev) => ({ ...prev, [it.fieldName || it.i]: val, ...filledBy(fills, it, String(val ?? '')) }));
   };
 
   const handleReset = () => {
@@ -380,7 +384,7 @@ export function FormPreviewModal({
                       );
                     }
 
-                    const readOnly = isItemReadOnly(it, items, valuesForEvaluation, conditions, tabs);
+                    const readOnly = filled.has(key) || isItemReadOnly(it, items, valuesForEvaluation, conditions, tabs);
                     const isHidden = !isItemVisible(it, items, valuesForEvaluation, conditions);
                     const val = values[key];
                     const bound = bindFieldChoices(
@@ -428,7 +432,7 @@ export function FormPreviewModal({
                               readOnly={readOnly}
                               resolved={resolved}
                               fields={fields}
-                              onChange={(v) => handleInputChange(key, v)}
+                              onChange={(v) => handleInputChange(it, v)}
                             />
                             {checkMessages.filter((item) => item.field && item.field === (it.fieldName || it.field_name)).map((item) => (
                               <p key={item.message} className="mt-1 text-[11px] font-medium text-red-600">{item.message}</p>
@@ -784,7 +788,8 @@ function InteractiveControl({
           const isSelected = value === opt;
           const parts = opt.includes(' | ') ? opt.split(' | ') : opt.includes(' - ') ? opt.split(' - ') : [opt];
           const title = parts[0].trim();
-          const desc = parts.length > 1 ? parts.slice(1).join(' - ').trim() : null;
+          const own = parts.length > 1 ? parts.slice(1).join(' - ').trim() : '';
+          const desc = [own, choiceNote(resolved?.details, opt)].filter(Boolean).join(' · ');
 
           return (
             <div
@@ -839,7 +844,8 @@ function InteractiveControl({
           const isChecked = currentList.includes(opt);
           const parts = opt.includes(' | ') ? opt.split(' | ') : opt.includes(' - ') ? opt.split(' - ') : [opt];
           const title = parts[0].trim();
-          const desc = parts.length > 1 ? parts.slice(1).join(' - ').trim() : null;
+          const own = parts.length > 1 ? parts.slice(1).join(' - ').trim() : '';
+          const desc = [own, choiceNote(resolved?.details, opt)].filter(Boolean).join(' · ');
 
           return (
             <label
@@ -947,7 +953,7 @@ function InteractiveControl({
           <option value="">— Select an option —</option>
           {opts.map((o) => (
             <option key={o} value={o}>
-              {o}
+              {[o, choiceNote(resolved?.details, o)].filter(Boolean).join(' · ')}
             </option>
           ))}
         </select>

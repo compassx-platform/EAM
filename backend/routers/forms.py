@@ -9,6 +9,7 @@ from backend.models.workflow import WorkflowDefinition
 from backend.models.base import generate_uuid, utc_now
 from backend.services import list_service
 from backend.services.choice_fields import resolve_form_widget
+from backend.services.list_fill import clean_fill_fields
 
 router = APIRouter(prefix="/forms", tags=["Entity Form Builder"])
 
@@ -132,6 +133,8 @@ class FormItem(BaseModel):
     optionsList: Optional[str] = None
     hidden_options: Optional[List[str]] = None  # List of option names/values hidden for this form
     hiddenOptions: Optional[List[str]] = None  # CamelCase support
+    fill_fields: Optional[Dict[str, Any]] = None  # Column of the shared list -> field it fills
+    fillFields: Optional[Dict[str, Any]] = None
     group_id: Optional[str] = None
     groupId: Optional[str] = None
     group_title: Optional[str] = None
@@ -238,6 +241,7 @@ def create_or_update_form(req: EntityFormRequest, db: Session = Depends(get_db))
     }
     known = set(fields_by_name)
     used = set()
+    filled = set()
 
     cleaned_tabs = []
     seen_tab_ids = set()
@@ -375,6 +379,19 @@ def create_or_update_form(req: EntityFormRequest, db: Session = Depends(get_db))
                 if s and s not in hidden_options:
                     hidden_options.append(s)
 
+            try:
+                fill_fields = clean_fill_fields(
+                    db,
+                    item.fill_fields if item.fillFields is None else item.fillFields,
+                    source=registered,
+                    widget=ft,
+                    list_key=options_list,
+                    fields=fields_by_name,
+                    taken=filled,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+
             reference_entity_type = None
             if ft == "entity_reference":
                 registered = db.query(EntityField).filter(
@@ -440,6 +457,7 @@ def create_or_update_form(req: EntityFormRequest, db: Session = Depends(get_db))
                 "referenceEntityType": reference_entity_type if ft == "entity_reference" else None,
                 "show_serial_number": bool(item.showSerialNumber or item.show_serial_number) if ft == "table" else None,
                 "showSerialNumber": bool(item.showSerialNumber or item.show_serial_number) if ft == "table" else None,
+                **({"fill_fields": fill_fields, "fillFields": fill_fields} if fill_fields else {}),
             })
             continue
 

@@ -21,6 +21,7 @@ from backend.models.person import Person
 from backend.routers.persons import PERSON_ID_RE
 from backend.services.command_handler import CommandError, create_entity
 from backend.services.field_validator import FieldValidationError, validate_custom_fields
+from backend.services.list_fill import with_list_values
 
 router = APIRouter(prefix="/api/bulk", tags=["Bulk CSV Import Export"])
 
@@ -822,7 +823,7 @@ def _import_records(db: Session, entity_type: str, rows: List[Dict[str, str]]) -
                 )
                 if entity:
                     merged = dict(entity.custom_fields or {})
-                    merged.update(custom_fields)
+                    merged.update(with_list_values(db, entity_type, merged, custom_fields))
                     entity.custom_fields = validate_custom_fields(
                         db=db,
                         entity_type=entity_type,

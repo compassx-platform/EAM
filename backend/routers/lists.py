@@ -6,6 +6,7 @@ from backend.database import get_db
 from backend.models.lists import ListDefinition
 from backend.models.base import generate_uuid, utc_now
 from backend.services import list_service
+from backend.services.list_fill import fills_broken_by
 
 router = APIRouter(prefix="/lists", tags=["Option & Checklist Lists"])
 
@@ -14,6 +15,7 @@ class ListDraftRequest(BaseModel):
     kind: str = "options"  # 'options' | 'checklist'
     description: Optional[str] = ""
     items: List[Any] = []
+    details: Optional[Dict[str, Any]] = None  # extra columns; when left out, they stay as they are
 
 class ListItem(BaseModel):
     label: Optional[str] = None
@@ -73,6 +75,7 @@ def resolve_lists(
             "kind": published.kind,
             "version_label": published.version_label,
             "items": published.items or [],
+            "details": published.details or None,
         }
     return {"resolved": resolved}
 
@@ -111,7 +114,10 @@ def save_draft(req: ListDraftRequest, db: Session = Depends(get_db)):
     if not items:
         raise HTTPException(status_code=400, detail="A list must contain at least one item")
 
-    draft = list_service.save_draft(db, key, req.kind, items, req.description or "")
+    try:
+        draft = list_service.save_draft(db, key, req.kind, items, req.description or "", req.details)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     db.commit()
     db.refresh(draft)
     return draft.to_dict()
@@ -125,6 +131,12 @@ def publish_list(list_key: str, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail=f"No draft found for list '{key}'")
     if not draft.items:
         raise HTTPException(status_code=400, detail="Cannot publish an empty list draft")
+    broken = fills_broken_by(db, key, draft.details)
+    if broken:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{' '.join(broken)} Keep the column as it is in the published list, or stop filling from it first.",
+        )
 
     published = list_service.publish_draft(db, draft)
     db.commit()

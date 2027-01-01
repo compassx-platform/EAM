@@ -19,6 +19,7 @@ from backend.services.choice_fields import (
 from backend.models.workflow import WorkflowDefinition
 from backend.models.base import generate_uuid, utc_now
 from backend.services import list_service
+from backend.services.list_fill import clean_fill_fields, fill_fields_of
 
 
 ALLOWED_FIELD_TYPES = [
@@ -276,6 +277,12 @@ def forms_save(
     and the item has no inline options, the field's option_list_key is copied onto
     the form. fieldType "select" is stored as dropdown.
 
+    When the list of a one-choice field has extra columns, that field can fill other
+    fields. Set fillFields on its item to the column and the field it fills, such as
+    {"Weight": "parcel_weight"}. A number column fills a number or text field, and a
+    text column fills a text field. People cannot edit a filled value on the form.
+    Without fillFields, the field keeps the ones it has. Pass {} to remove them.
+
     A tab is a separate page of the form. Add one with forms_tab_create, or
     include tab_id on each layout item. An item marked isTab (or whose id
     starts with tab:) names the tab and is not stored as a field or a group.
@@ -283,7 +290,7 @@ def forms_save(
 
     Args:
         entity_type: Slug of the entity type (e.g. 'workorder')
-        layout: List of form items (each with i, x, y, w, h, label, fieldName, fieldType, optionsList, multiple)
+        layout: List of form items (each with i, x, y, w, h, label, fieldName, fieldType, optionsList, multiple, fillFields)
         cols: Grid columns (default 12)
         row_height: Grid row height in pixels (default 40)
     """
@@ -307,10 +314,15 @@ def forms_save(
             if isinstance(tab, dict) and str(tab.get("id") or "").strip()
         ]
         previous_tabs = {str(tab.get("id")): tab for tab in kept_tabs}
+        previous_fills = {
+            existing.get("fieldName") or existing.get("field_name"): fill_fields_of(existing)
+            for existing in previous_by_i.values()
+        }
         ordered_tabs: List[Dict[str, Any]] = []
         tab_index: Dict[str, int] = {}
         known = set(fields)
         used = set()
+        filled = set()
         seen = set()
         cleaned = []
         fields_changed = False
@@ -390,6 +402,22 @@ def forms_save(
                     options = clean_options(item.get("options"))
                     options_list = (item.get("options_list") or item.get("optionsList") or "").strip().lower() or None
 
+                given_fills = item.get("fillFields", item.get("fill_fields"))
+                try:
+                    fills = clean_fill_fields(
+                        db,
+                        previous_fills.get(name) if given_fills is None else given_fills,
+                        source=field,
+                        widget=ft,
+                        list_key=options_list,
+                        fields=fields,
+                        taken=filled,
+                    )
+                except ValueError as exc:
+                    if given_fills is not None:
+                        return {"success": False, "error": str(exc)}
+                    fills = {}
+
                 cleaned.append(_stamp_tab({
                     "i": i,
                     "x": max(0, int(item.get("x", 0))),
@@ -418,6 +446,7 @@ def forms_save(
                     "inputPrefix": (item.get("inputPrefix") or item.get("input_prefix") or "").strip() or None,
                     "input_suffix": (item.get("inputSuffix") or item.get("input_suffix") or "").strip() or None,
                     "inputSuffix": (item.get("inputSuffix") or item.get("input_suffix") or "").strip() or None,
+                    **({"fill_fields": fills, "fillFields": fills} if fills else {}),
                 }, tab_id))
                 continue
 

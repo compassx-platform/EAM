@@ -115,13 +115,30 @@ def lists_save(
     items: List[Any],
     kind: str = "options",
     description: str = "",
+    columns: Optional[List[Any]] = None,
+    rows: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Create or edit the draft of a list. Items are option labels, or checklist
     objects with label, value, and required.
+
+    An option list can have extra columns, such as the weight of each size.
+    Without columns and rows, the list keeps the ones it has.
+
+    Args:
+        list_key: Key of the list
+        items: Every option label or checklist object of the list, in order
+        kind: "options" or "checklist"
+        description: What the list is for
+        columns: Every extra column, such as [{"label": "Weight", "type": "number"}].
+            The type is "text" or "number". Pass [] to remove the columns.
+        rows: The values by option label and column label, such as {"Large": {"Weight": 20}}
     """
     with get_db_session() as db:
-        payload = ListDraftRequest(list_key=list_key, kind=kind, description=description, items=items)
+        details = None if columns is None and rows is None else {"columns": columns, "rows": rows}
+        payload = ListDraftRequest(
+            list_key=list_key, kind=kind, description=description, items=items, details=details
+        )
         return _call(lambda: save_draft(payload, db=db))
 
 

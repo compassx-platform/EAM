@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 from backend.models.base import generate_uuid, utc_now
 from backend.models.entities import get_entity_models
 from backend.models.workflow import WorkflowDefinition
+from backend.services.list_fill import with_list_values
 from backend.services.notification_service import dispatch_notification
 
 logger = logging.getLogger(__name__)
@@ -147,6 +148,14 @@ def handle_subprocess_state_entry(
                         child_custom_fields[fname] = (utc_now() + timedelta(days=7)).isoformat()
                     else:
                         child_custom_fields[fname] = f"Auto {item.get('label') or fname}"
+
+        # A placeholder gives way to the value that a list fills for a choice copied from the parent.
+        copied = {
+            name: value
+            for name, value in child_custom_fields.items()
+            if value is not None and custom_fields.get(name) == value
+        }
+        child_custom_fields.update(with_list_values(db, target_entity_type, {}, copied))
 
         child_result = create_entity(
             db=db,

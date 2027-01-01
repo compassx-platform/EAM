@@ -8,6 +8,7 @@ from backend.models.entities import get_entity_models
 from backend.models.workflow import WorkflowDefinition
 from backend.models.users import AppUser
 from backend.services.field_validator import validate_custom_fields, FieldValidationError
+from backend.services.list_fill import with_list_values
 from backend.services.condition_evaluator import evaluate_condition_ids, ConditionEvaluationResult
 from backend.services.task_service import (
     create_task_assignments_for_state,
@@ -205,7 +206,7 @@ def create_entity(
     cleaned_fields = validate_custom_fields(
         db=db,
         entity_type=entity_type,
-        custom_fields=custom_fields or {},
+        custom_fields=with_list_values(db, entity_type, {}, custom_fields),
         is_create=True
     )
 
@@ -367,6 +368,7 @@ def propose_transition(
 
     # If payload contains custom fields update, merge and validate
     if custom_fields_delta:
+        custom_fields_delta = with_list_values(db, entity_type, current_custom_fields, custom_fields_delta)
         current_custom_fields.update(custom_fields_delta)
         current_custom_fields = validate_custom_fields(
             db=db,
