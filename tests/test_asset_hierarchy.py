@@ -158,3 +158,79 @@ def test_hierarchy_drilldown_tree(client: TestClient):
     assert bedford["total_assets"] == 1
     assert bedford["locations_tree"][0]["location_id"] == "FACILITY_A"
     assert bedford["locations_tree"][0]["assets"][0]["asset_id"] == "PUMP_SYS_100"
+
+
+def _seed_asset_classifications(client: TestClient) -> None:
+    assert client.post("/api/classifications", json={
+        "classstructure_id": "CS_ROTATING",
+        "classification_id": "ROTATING",
+        "description": "Rotating equipment",
+        "use_with": ["ASSET"],
+        "status": "ACTIVE",
+    }).status_code == 201
+    assert client.post("/api/classifications", json={
+        "classstructure_id": "CS_PUMP",
+        "classification_id": "PUMP",
+        "parent_classstructure_id": "CS_ROTATING",
+        "description": "Pumps",
+        "use_with": ["ASSET"],
+        "status": "ACTIVE",
+    }).status_code == 201
+    assert client.post("/api/classifications", json={
+        "classstructure_id": "CS_MOTOR",
+        "classification_id": "MOTOR",
+        "parent_classstructure_id": "CS_ROTATING",
+        "description": "Motors",
+        "use_with": ["ASSET"],
+        "status": "ACTIVE",
+    }).status_code == 201
+
+
+def test_asset_classification_create_update_and_clear(client: TestClient):
+    _bedford(client)
+    _seed_asset_classifications(client)
+
+    bad_create = client.post("/api/assets", json={
+        "asset_id": "PUMP_BAD",
+        "site_id": "BEDFORD",
+        "name": "Invalid classification pump",
+        "classstructure_id": "DOES_NOT_EXIST",
+    })
+    assert bad_create.status_code == 400
+    assert "DOES_NOT_EXIST" in bad_create.json()["detail"]
+
+    created = client.post("/api/assets", json={
+        "asset_id": "PUMP_CLS_01",
+        "site_id": "BEDFORD",
+        "name": "Classified pump",
+        "classstructure_id": " cs_pump ",
+    })
+    assert created.status_code == 201
+    data = created.json()
+    assert data["classstructure_id"] == "CS_PUMP"
+    assert data["classification_path"] == "ROTATING \\ PUMP"
+
+    bad_update = client.put("/api/assets/BEDFORD/PUMP_CLS_01", json={
+        "classstructure_id": "UNKNOWN_CLS",
+    })
+    assert bad_update.status_code == 400
+    assert "UNKNOWN_CLS" in bad_update.json()["detail"]
+
+    kept = client.get("/api/assets/BEDFORD/PUMP_CLS_01")
+    assert kept.status_code == 200
+    assert kept.json()["classstructure_id"] == "CS_PUMP"
+    assert kept.json()["classification_path"] == "ROTATING \\ PUMP"
+
+    changed = client.put("/api/assets/BEDFORD/PUMP_CLS_01", json={
+        "classstructure_id": "cs_motor",
+    })
+    assert changed.status_code == 200
+    assert changed.json()["classstructure_id"] == "CS_MOTOR"
+    assert changed.json()["classification_path"] == "ROTATING \\ MOTOR"
+
+    cleared = client.put("/api/assets/BEDFORD/PUMP_CLS_01", json={
+        "classstructure_id": "",
+    })
+    assert cleared.status_code == 200
+    assert cleared.json()["classstructure_id"] is None
+    assert cleared.json()["classification_path"] is None

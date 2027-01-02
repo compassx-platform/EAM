@@ -43,6 +43,7 @@ import type {
   LocationType,
   LocationStatus,
   AssetStatus,
+  Classification,
   FailureNode,
   ApplicableFailureClass,
 } from '../../types';
@@ -676,6 +677,7 @@ export const AssetDrilldownView: React.FC = () => {
               returnedFrom={returnedFrom}
               backTo={backTo}
               onBack={() => select(backId, selection?.id)}
+              onSpecificationChanged={fetchData}
             />
           ) : (
             <div className="flex h-full flex-col items-center justify-center text-center p-6 text-gray-400">
@@ -1255,6 +1257,7 @@ interface InspectorPanelProps {
   /** The location whose asset list the user can go back to */
   backTo: SelectedNodeType | null;
   onBack: () => void;
+  onSpecificationChanged?: () => void;
 }
 
 const InspectorPanel: React.FC<InspectorPanelProps> = ({
@@ -1270,6 +1273,7 @@ const InspectorPanel: React.FC<InspectorPanelProps> = ({
   returnedFrom,
   backTo,
   onBack,
+  onSpecificationChanged,
 }) => {
   const assetNode = selectedNode.kind === 'asset' ? selectedNode.data : null;
   const [appliedFailure, setAppliedFailure] = useState<ApplicableFailureClass | null>(null);
@@ -1656,6 +1660,12 @@ const InspectorPanel: React.FC<InspectorPanelProps> = ({
               </dd>
             </div>
             <div>
+              <dt className="text-gray-400 text-[10px]">Classification</dt>
+              <dd className="font-mono font-medium text-gray-800 break-words">
+                {asset.classification_path || asset.classstructure_id || '—'}
+              </dd>
+            </div>
+            <div>
               <dt className="text-gray-400 text-[10px]">Failure class</dt>
               <dd className="font-mono font-medium text-gray-800">
                 {asset.failure_class_code || '—'}
@@ -1707,9 +1717,11 @@ const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
         {/* Dynamic Enterprise Specifications */}
         <InstanceSpecificationsInspector
+          key={`${selectedNode.siteId}:${asset.asset_id}:${asset.classstructure_id || ''}`}
           targetType="asset"
           siteId={selectedNode.siteId}
           instanceId={asset.asset_id}
+          onSpecificationChanged={onSpecificationChanged}
         />
 
         {/* Sub-Assemblies List */}
@@ -2032,6 +2044,8 @@ const AssetModal: React.FC<AssetModalProps> = ({
   const [model, setModel] = useState(initialData.model || '');
   const [purchaseCost, setPurchaseCost] = useState<number>(initialData.purchase_cost || 0);
   const [priority, setPriority] = useState<number>(initialData.priority || 3);
+  const [classstructureId, setClassstructureId] = useState(initialData.classstructure_id || '');
+  const [classifications, setClassifications] = useState<Classification[]>([]);
   const [failureClass, setFailureClass] = useState(initialData.failure_class_code || '');
   const [failureClasses, setFailureClasses] = useState<FailureNode[]>([]);
 
@@ -2055,6 +2069,19 @@ const AssetModal: React.FC<AssetModalProps> = ({
   }, [siteId, assetId]);
 
   const orgId = sites.find((site) => site.site_id === siteId)?.org_id;
+  useEffect(() => {
+    let alive = true;
+    api.listClassifications({
+      use_with: 'ASSET',
+      org_id: orgId,
+      site_id: siteId,
+      status: 'ACTIVE',
+    })
+      .then((rows) => { if (alive) setClassifications(rows); })
+      .catch(() => { if (alive) setClassifications([]); });
+    return () => { alive = false; };
+  }, [orgId, siteId]);
+
   useEffect(() => {
     if (!orgId) return;
     api.listFailureNodes(orgId)
@@ -2085,6 +2112,7 @@ const AssetModal: React.FC<AssetModalProps> = ({
           model: model.trim() || undefined,
           purchase_cost: Number(purchaseCost) || 0,
           priority: Number(priority) || 3,
+          classstructure_id: classstructureId || null,
           failure_class_code: failureClass || null,
         });
       } else {
@@ -2101,6 +2129,7 @@ const AssetModal: React.FC<AssetModalProps> = ({
           model: model.trim() || undefined,
           purchase_cost: Number(purchaseCost) || 0,
           priority: Number(priority) || 3,
+          classstructure_id: classstructureId || '',
           failure_class_code: failureClass || '',
         });
       }
@@ -2345,6 +2374,29 @@ const AssetModal: React.FC<AssetModalProps> = ({
                 className="h-8 w-full font-mono rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-800 focus:border-sky-500 focus:outline-none"
               />
             </div>
+          </div>
+
+          <div>
+            <label className="block font-semibold text-gray-700 mb-1">Classification</label>
+            <select
+              value={classstructureId}
+              onChange={(e) => setClassstructureId(e.target.value)}
+              className="h-8 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs text-gray-800 focus:border-sky-500 focus:outline-none"
+            >
+              <option value="">None</option>
+              {classstructureId && !classifications.some((cls) => cls.classstructure_id === classstructureId) && (
+                <option value={classstructureId}>
+                  {initialData.classstructure_id === classstructureId && initialData.classification_path
+                    ? `${initialData.classification_path} (${classstructureId})`
+                    : classstructureId}
+                </option>
+              )}
+              {classifications.map((cls) => (
+                <option key={cls.classstructure_id} value={cls.classstructure_id}>
+                  {cls.hierarchy_path} — {cls.description}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div>

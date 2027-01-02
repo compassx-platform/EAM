@@ -1,4 +1,4 @@
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Tuple
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
@@ -8,6 +8,7 @@ from sqlalchemy import func, and_, or_
 from backend.database import get_db
 from backend.models.organization import Site, Organization
 from backend.models.asset_hierarchy import Location, Asset
+from backend.models.classification import Classification
 from backend.services.failure_service import FailureError, require_failure_class
 
 router = APIRouter(prefix="/api", tags=["Asset Hierarchy & Locations"])
@@ -18,6 +19,19 @@ def _failure_class(db: Session, org_id: str, code: Optional[str]) -> Optional[st
         return require_failure_class(db, org_id, code)
     except FailureError as exc:
         raise HTTPException(status_code=400, detail=exc.message) from exc
+
+
+def _resolve_asset_classification(db: Session, raw_id: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
+    if not raw_id or not raw_id.strip():
+        return None, None
+    cs_id = raw_id.strip().upper()
+    cls = db.query(Classification).filter(Classification.classstructure_id == cs_id).first()
+    if not cls:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Classification '{cs_id}' does not exist.",
+        )
+    return cls.classstructure_id, cls.hierarchy_path
 
 
 # ---- Pydantic Schemas ----
@@ -356,6 +370,8 @@ def create_asset(
                 detail=f"Location '{loc_id}' not found in Site '{sid}'.",
             )
 
+    classstructure_id, classification_path = _resolve_asset_classification(db, data.classstructure_id)
+
     asset = Asset(
         asset_id=aid,
         site_id=sid,
@@ -373,7 +389,8 @@ def create_asset(
         purchase_cost=data.purchase_cost,
         install_date=data.install_date,
         priority=data.priority,
-        classstructure_id=data.classstructure_id.strip().upper() if data.classstructure_id else None,
+        classstructure_id=classstructure_id,
+        classification_path=classification_path,
         default_safety_plan_id=data.default_safety_plan_id.strip().upper() if data.default_safety_plan_id else None,
         failure_class_code=_failure_class(db, data.org_id or site.org_id, data.failure_class_code),
     )
@@ -455,7 +472,9 @@ def update_asset(
     if data.priority is not None:
         asset.priority = data.priority
     if data.classstructure_id is not None:
-        asset.classstructure_id = data.classstructure_id.strip().upper() if data.classstructure_id else None
+        classstructure_id, classification_path = _resolve_asset_classification(db, data.classstructure_id)
+        asset.classstructure_id = classstructure_id
+        asset.classification_path = classification_path
     if data.default_safety_plan_id is not None:
         asset.default_safety_plan_id = data.default_safety_plan_id.strip().upper() if data.default_safety_plan_id else None
     if data.failure_class_code is not None:
