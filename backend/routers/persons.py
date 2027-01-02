@@ -7,7 +7,8 @@ from pydantic import BaseModel
 from sqlalchemy import case
 from sqlalchemy.orm import Session
 from backend.database import get_db
-from backend.models.person import Person, PersonGroup, PersonGroupMember, PersonAvailability, PersonAudit
+from backend.models.organization import Organization, Site
+from backend.models.person import Person, PersonSite, PersonGroup, PersonGroupMember, PersonAvailability, PersonAudit
 from backend.models.users import AppUser
 from backend.models.workflow import WorkflowDefinition
 from backend.models.workflow_role import WorkflowRole
@@ -48,6 +49,8 @@ class PersonCreate(BaseModel):
     primary_email: Optional[str] = None
     phone: Optional[str] = None
     site: Optional[str] = None
+    default_org_id: Optional[str] = None
+    accessible_sites: Optional[List[str]] = None
     supervisor_id: Optional[str] = None
     primary_calendar: Optional[str] = None
     primary_shift: Optional[str] = None
@@ -63,6 +66,8 @@ class PersonUpdate(BaseModel):
     primary_email: Optional[str] = None
     phone: Optional[str] = None
     site: Optional[str] = None
+    default_org_id: Optional[str] = None
+    accessible_sites: Optional[List[str]] = None
     supervisor_id: Optional[str] = None
     primary_calendar: Optional[str] = None
     primary_shift: Optional[str] = None
@@ -181,6 +186,42 @@ def _get_group(db: Session, group_name: str) -> PersonGroup:
     if not group:
         raise HTTPException(status_code=404, detail=f"Person group '{group_name}' not found")
     return group
+
+
+def _validate_org_ref(db: Session, org_id: Optional[str]) -> None:
+    if org_id and not db.query(Organization).filter(Organization.org_id == org_id).first():
+        raise HTTPException(status_code=400, detail=f"Organization '{org_id}' does not exist")
+
+
+def _clean_site_ids(site_ids: List[str]) -> List[str]:
+    seen = set()
+    cleaned: List[str] = []
+    for raw in site_ids:
+        sid = (raw or "").strip().upper()
+        if sid and sid not in seen:
+            seen.add(sid)
+            cleaned.append(sid)
+    return cleaned
+
+
+def _validate_site_refs(db: Session, site_ids: List[str]) -> None:
+    if not site_ids:
+        return
+    existing = {row[0] for row in db.query(Site.site_id).filter(Site.site_id.in_(site_ids)).all()}
+    missing = [sid for sid in site_ids if sid not in existing]
+    if missing:
+        raise HTTPException(status_code=400, detail=f"Site(s) not found: {', '.join(missing)}")
+
+
+def _sync_accessible_sites(person: Person, site_ids: List[str]) -> None:
+    desired = set(site_ids)
+    current = {ps.site_id: ps for ps in list(person.site_access)}
+    for sid, ps in current.items():
+        if sid not in desired:
+            person.site_access.remove(ps)
+    for sid in site_ids:
+        if sid not in current:
+            person.site_access.append(PersonSite(person_id=person.person_id, site_id=sid))
 
 
 def _validate_person_refs(db: Session, supervisor_id: Optional[str], delegate_id: Optional[str], self_pid: Optional[str] = None):
@@ -356,6 +397,12 @@ def create_person(req: PersonCreate, db: Session = Depends(get_db)):
 
     _validate_person_refs(db, req.supervisor_id, req.workflow_delegate_id, person_id)
 
+    default_org_id = req.default_org_id.strip().upper() if req.default_org_id and req.default_org_id.strip() else None
+    _validate_org_ref(db, default_org_id)
+
+    accessible_sites = _clean_site_ids(req.accessible_sites) if req.accessible_sites is not None else []
+    _validate_site_refs(db, accessible_sites)
+
     d_from = _parse_iso(req.delegate_from)
     d_to = _parse_iso(req.delegate_to)
     if d_from and d_to and d_from > d_to:
@@ -368,7 +415,8 @@ def create_person(req: PersonCreate, db: Session = Depends(get_db)):
         last_name=req.last_name.strip() if req.last_name else None,
         primary_email=req.primary_email.strip().lower() if req.primary_email else None,
         phone=req.phone.strip() if req.phone else None,
-        site=req.site.strip() if req.site else None,
+        site=req.site.strip() or None if req.site is not None else None,
+        default_org_id=default_org_id,
         supervisor_id=req.supervisor_id.upper() if req.supervisor_id else None,
         primary_calendar=req.primary_calendar.strip() if req.primary_calendar else None,
         primary_shift=req.primary_shift.strip() if req.primary_shift else None,
@@ -379,6 +427,9 @@ def create_person(req: PersonCreate, db: Session = Depends(get_db)):
         created_by="api",
     )
     db.add(person)
+    db.flush()
+    if accessible_sites:
+        _sync_accessible_sites(person, accessible_sites)
     db.commit()
     db.refresh(person)
     return _person_to_dict(db, person)
@@ -484,6 +535,17 @@ def update_person(person_id: str, req: PersonUpdate, db: Session = Depends(get_d
         person.phone = req.phone.strip() or None
     if req.site is not None:
         person.site = req.site.strip() or None
+    if req.default_org_id is not None:
+        next_org_id = req.default_org_id.strip().upper() or None
+        if next_org_id and next_org_id != (person.default_org_id or "").upper():
+            _validate_org_ref(db, next_org_id)
+        person.default_org_id = next_org_id
+    if req.accessible_sites is not None:
+        cleaned_sites = _clean_site_ids(req.accessible_sites)
+        existing_sites = {ps.site_id for ps in person.site_access}
+        newly_added = [sid for sid in cleaned_sites if sid not in existing_sites]
+        _validate_site_refs(db, newly_added)
+        _sync_accessible_sites(person, cleaned_sites)
     if req.supervisor_id is not None:
         person.supervisor_id = req.supervisor_id.upper() if req.supervisor_id.strip() else None
     if req.workflow_delegate_id is not None:

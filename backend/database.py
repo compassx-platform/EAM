@@ -126,3 +126,4 @@ def ensure_schema_compatibility(db: Session) -> None:
     _ensure_column(db, "asset", "default_safety_plan_id", "default_safety_plan_id VARCHAR(50)")
     _ensure_column(db, "asset", "failure_class_code", "failure_class_code VARCHAR(50)")
     _ensure_column(db, "location", "failure_class_code", "failure_class_code VARCHAR(50)")
+    _ensure_column(db, "person", "default_org_id", "default_org_id VARCHAR(50)")

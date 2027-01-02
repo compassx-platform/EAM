@@ -21,6 +21,7 @@ class Person(Base):
     primary_email = Column(String(255), nullable=True, index=True)
     phone = Column(String(50), nullable=True)
     site = Column(String(50), nullable=True)
+    default_org_id = Column(String(50), nullable=True)
     supervisor_id = Column(String(50), ForeignKey("person.person_id"), nullable=True, index=True)
     primary_calendar = Column(String(50), nullable=True)
     primary_shift = Column(String(50), nullable=True)
@@ -32,6 +33,12 @@ class Person(Base):
     created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
     updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
 
+    site_access = relationship(
+        "PersonSite",
+        cascade="all, delete-orphan",
+        lazy="selectin",
+    )
+
     def to_dict(self, actor_roles=None):
         return {
             "person_id": self.person_id,
@@ -41,6 +48,8 @@ class Person(Base):
             "primary_email": self.primary_email,
             "phone": self.phone,
             "site": self.site,
+            "default_org_id": self.default_org_id,
+            "accessible_sites": sorted(ps.site_id for ps in self.site_access),
             "supervisor_id": self.supervisor_id,
             "primary_calendar": self.primary_calendar,
             "primary_shift": self.primary_shift,
@@ -53,6 +62,14 @@ class Person(Base):
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
         }
+
+
+class PersonSite(Base):
+    """Sites a person is granted access to (multi-site access junction)."""
+    __tablename__ = "person_site"
+
+    person_id = Column(String(50), ForeignKey("person.person_id", ondelete="CASCADE"), primary_key=True)
+    site_id = Column(String(50), ForeignKey("site.site_id", ondelete="CASCADE"), primary_key=True)
 
 
 class PersonGroup(Base):
