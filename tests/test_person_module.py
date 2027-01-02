@@ -301,3 +301,99 @@ def test_person_related_endpoint(client):
     assert data["person_id"] == "CHARLIE.TECH"
     assert len(data["workorders"]) > 0
     assert "SHIFT_CREW_A" in data["groups"]
+
+
+def _seed_org_and_sites(client):
+    res_set = client.post("/api/company-sets", json={"set_id": "SET_P114", "description": "Test Set"})
+    assert res_set.status_code == 201
+    res_org = client.post("/api/organizations", json={
+        "org_id": "ORG_A",
+        "name": "Org Alpha",
+        "company_set_id": "SET_P114",
+    })
+    assert res_org.status_code == 201
+    for sid, name in [("SITE_1", "Plant One"), ("SITE_2", "Plant Two"), ("SITE_3", "Plant Three")]:
+        r = client.post("/api/organizations/ORG_A/sites", json={"site_id": sid, "name": name})
+        assert r.status_code == 201
+
+
+def test_person_org_and_accessible_sites(client, test_db):
+    _seed_org_and_sites(client)
+
+    # Create with org, default site, and multiple accessible sites (dedup + normalize)
+    res_create = client.post("/api/persons", json={
+        "person_id": "MULTI.SITE",
+        "display_name": "Multi Site Tech",
+        "default_org_id": "org_a",
+        "site": "SITE_1",
+        "accessible_sites": ["site_1", "SITE_2", "SITE_1"],
+    })
+    assert res_create.status_code == 201
+    created = res_create.json()
+    assert created["default_org_id"] == "ORG_A"
+    assert created["site"] == "SITE_1"
+    assert created["accessible_sites"] == ["SITE_1", "SITE_2"]
+
+    # Verify persistence on GET
+    res_get = client.get("/api/persons/MULTI.SITE")
+    assert res_get.status_code == 200
+    assert res_get.json()["default_org_id"] == "ORG_A"
+    assert res_get.json()["accessible_sites"] == ["SITE_1", "SITE_2"]
+
+    # Update to change/remove sites
+    res_upd = client.put("/api/persons/MULTI.SITE", json={
+        "site": "SITE_3",
+        "accessible_sites": ["SITE_2", "SITE_3"],
+    })
+    assert res_upd.status_code == 200
+    assert res_upd.json()["site"] == "SITE_3"
+    assert res_upd.json()["accessible_sites"] == ["SITE_2", "SITE_3"]
+
+    # Clear default_org_id and site with empty string
+    res_clear = client.put("/api/persons/MULTI.SITE", json={
+        "default_org_id": "",
+        "site": "",
+        "accessible_sites": [],
+    })
+    assert res_clear.status_code == 200
+    assert res_clear.json()["default_org_id"] is None
+    assert res_clear.json()["site"] is None
+    assert res_clear.json()["accessible_sites"] == []
+
+    # Invalid org / invalid accessible_sites return 400
+    res_bad_org = client.post("/api/persons", json={
+        "person_id": "BAD.ORG",
+        "display_name": "Bad Org",
+        "default_org_id": "NO_SUCH_ORG",
+    })
+    assert res_bad_org.status_code == 400
+
+    res_bad_site = client.post("/api/persons", json={
+        "person_id": "BAD.SITE",
+        "display_name": "Bad Site",
+        "accessible_sites": ["SITE_1", "NO_SUCH_SITE"],
+    })
+    assert res_bad_site.status_code == 400
+
+    res_bad_upd_org = client.put("/api/persons/MULTI.SITE", json={"default_org_id": "MISSING_ORG"})
+    assert res_bad_upd_org.status_code == 400
+
+    res_bad_upd_site = client.put("/api/persons/MULTI.SITE", json={"accessible_sites": ["MISSING_SITE"]})
+    assert res_bad_upd_site.status_code == 400
+
+    # Legacy free-text site still works without a Site row
+    res_legacy = client.post("/api/persons", json={
+        "person_id": "LEGACY.SITE",
+        "display_name": "Legacy Site",
+        "site": "HQ",
+    })
+    assert res_legacy.status_code == 201
+    assert res_legacy.json()["site"] == "HQ"
+    assert res_legacy.json()["accessible_sites"] == []
+
+    # Delete cleans up person_site rows
+    client.put("/api/persons/MULTI.SITE", json={"accessible_sites": ["SITE_1"]})
+    res_del = client.delete("/api/persons/MULTI.SITE")
+    assert res_del.status_code == 200
+    from backend.models.person import PersonSite
+    assert test_db.query(PersonSite).filter(PersonSite.person_id == "MULTI.SITE").count() == 0

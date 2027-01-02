@@ -241,6 +241,14 @@ export const PeopleView: React.FC<PeopleViewProps> = ({ onSelectPerson }) => {
                       <td className="px-4 py-3.5">
                         <div className="flex items-center gap-1.5">
                           <span className="font-medium text-gray-800">{p.site || 'HQ'}</span>
+                          {p.accessible_sites && p.accessible_sites.length > 1 && (
+                            <span
+                              title={p.accessible_sites.join(', ')}
+                              className="rounded bg-gray-100 px-1.5 py-0.2 text-[10px] font-medium text-gray-500"
+                            >
+                              +{p.accessible_sites.length - 1}
+                            </span>
+                          )}
                           {p.primary_shift && (
                             <span className="rounded bg-gray-100 px-1.5 py-0.2 text-[10px] font-medium text-gray-600">
                               {p.primary_shift}

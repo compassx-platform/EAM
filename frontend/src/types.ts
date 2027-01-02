@@ -775,6 +775,8 @@ export interface Person {
   primary_email?: string | null;
   phone?: string | null;
   site?: string | null;
+  default_org_id?: string | null;
+  accessible_sites?: string[];
   supervisor_id?: string | null;
   primary_calendar?: string | null;
   primary_shift?: string | null;

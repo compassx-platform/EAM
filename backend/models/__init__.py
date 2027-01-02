@@ -15,6 +15,7 @@ from backend.models.entities import (
 )
 from backend.models.person import (
     Person,
+    PersonSite,
     PersonGroup,
     PersonGroupMember,
     PersonAvailability,
@@ -96,6 +97,7 @@ __all__ = [
     "ListDefinition",
     "get_entity_models",
     "Person",
+    "PersonSite",
     "PersonGroup",
     "PersonGroupMember",
     "PersonAvailability",

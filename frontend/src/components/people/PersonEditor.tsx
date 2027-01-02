@@ -20,9 +20,10 @@ import {
   Check,
   AlertTriangle,
   UserPlus,
+  X,
 } from 'lucide-react';
 import { api } from '../../api/client';
-import type { Person, PersonAvailability, PersonRelated } from '../../types';
+import type { Organization, Person, PersonAvailability, PersonRelated, Site } from '../../types';
 import { navigate } from '../../lib/router';
 import { InfoTooltip } from './InfoTooltip';
 import { AnchoredDialog } from './AnchoredDialog';
@@ -42,7 +43,9 @@ export const PersonEditor: React.FC<PersonEditorProps> = ({ personId, onBack }) 
   const [lastName, setLastName] = useState('');
   const [primaryEmail, setPrimaryEmail] = useState('');
   const [phone, setPhone] = useState('');
-  const [site, setSite] = useState('HQ');
+  const [defaultOrgId, setDefaultOrgId] = useState('');
+  const [site, setSite] = useState('');
+  const [accessibleSites, setAccessibleSites] = useState<string[]>([]);
   const [primaryShift, setPrimaryShift] = useState('Day');
   const [primaryCalendar, setPrimaryCalendar] = useState('');
   const [supervisorId, setSupervisorId] = useState<string | null>(null);
@@ -55,6 +58,8 @@ export const PersonEditor: React.FC<PersonEditorProps> = ({ personId, onBack }) 
 
   // Auxiliary data
   const [allPersons, setAllPersons] = useState<Person[]>([]);
+  const [organizations, setOrganizations] = useState<Organization[]>([]);
+  const [sites, setSites] = useState<Site[]>([]);
   const [availabilityList, setAvailabilityList] = useState<PersonAvailability[]>([]);
   const [related, setRelated] = useState<PersonRelated | null>(null);
 
@@ -67,9 +72,10 @@ export const PersonEditor: React.FC<PersonEditorProps> = ({ personId, onBack }) 
 
   // Level 2 Anchored Dialog state
   const [activeDialog, setActiveDialog] = useState<
-    'supervisor' | 'delegate' | 'availability' | null
+    'supervisor' | 'delegate' | 'availability' | 'sites' | null
   >(null);
   const [dialogAnchorY, setDialogAnchorY] = useState<number>(180);
+  const [siteFilterOrg, setSiteFilterOrg] = useState('');
 
   // Availability form state for Level 2 dialog
   const [newAvailReason, setNewAvailReason] = useState<'Holiday' | 'Sick' | 'Overtime' | 'Other'>('Holiday');
@@ -86,8 +92,14 @@ export const PersonEditor: React.FC<PersonEditorProps> = ({ personId, onBack }) 
   const loadPerson = useCallback(async () => {
     if (isNew) {
       try {
-        const personsRes = await api.listPersons({ status: 'ACTIVE', limit: 200 });
-        setAllPersons(personsRes.items);
+        const [personsRes, orgsRes, sitesRes] = await Promise.all([
+          api.listPersons({ status: 'ACTIVE', limit: 200 }).catch(() => ({ items: [] })),
+          api.listOrganizations().catch(() => []),
+          api.listSites().catch(() => []),
+        ]);
+        setAllPersons(personsRes.items || []);
+        setOrganizations(orgsRes || []);
+        setSites(sitesRes || []);
       } catch (e) {
         console.error(e);
       }
@@ -97,11 +109,13 @@ export const PersonEditor: React.FC<PersonEditorProps> = ({ personId, onBack }) 
     setLoading(true);
     setErr(null);
     try {
-      const [person, personsRes, availRes, relatedRes] = await Promise.all([
+      const [person, personsRes, availRes, relatedRes, orgsRes, sitesRes] = await Promise.all([
         api.getPerson(personId),
         api.listPersons({ status: 'ACTIVE', limit: 200 }).catch(() => ({ items: [] })),
         api.listPersonAvailability(personId).catch(() => ({ items: [] })),
         api.getPersonRelated(personId).catch(() => null),
+        api.listOrganizations().catch(() => []),
+        api.listSites().catch(() => []),
       ]);
 
       setPid(person.person_id);
@@ -110,7 +124,9 @@ export const PersonEditor: React.FC<PersonEditorProps> = ({ personId, onBack }) 
       setLastName(person.last_name || '');
       setPrimaryEmail(person.primary_email || '');
       setPhone(person.phone || '');
-      setSite(person.site || 'HQ');
+      setDefaultOrgId(person.default_org_id || '');
+      setSite(person.site || '');
+      setAccessibleSites(person.accessible_sites || []);
       setPrimaryShift(person.primary_shift || 'Day');
       setPrimaryCalendar(person.primary_calendar || '');
       setSupervisorId(person.supervisor_id || null);
@@ -124,6 +140,8 @@ export const PersonEditor: React.FC<PersonEditorProps> = ({ personId, onBack }) 
       setAllPersons(personsRes.items || []);
       setAvailabilityList(availRes.items || []);
       setRelated(relatedRes);
+      setOrganizations(orgsRes || []);
+      setSites(sitesRes || []);
     } catch (e: any) {
       setErr(e.message || 'Failed to load person');
     } finally {
@@ -136,12 +154,51 @@ export const PersonEditor: React.FC<PersonEditorProps> = ({ personId, onBack }) 
   }, [loadPerson]);
 
   const openDialog = (
-    type: 'supervisor' | 'delegate' | 'availability',
+    type: 'supervisor' | 'delegate' | 'availability' | 'sites',
     e: React.MouseEvent<HTMLButtonElement>
   ) => {
     const rect = e.currentTarget.getBoundingClientRect();
     setDialogAnchorY(rect.top + rect.height / 2);
+    if (type === 'sites') {
+      setSiteFilterOrg(
+        defaultOrgId && sites.some((s) => s.org_id === defaultOrgId) ? defaultOrgId : ''
+      );
+    }
     setActiveDialog(type);
+  };
+
+  const defaultSiteOptions = defaultOrgId
+    ? sites.filter((s) => s.org_id === defaultOrgId)
+    : sites;
+  const matchedCurrentSite = site ? sites.find((s) => s.site_id === site) : undefined;
+  const showFallbackSite = Boolean(
+    site && !defaultSiteOptions.some((s) => s.site_id === site)
+  );
+  const showFallbackOrg = Boolean(
+    defaultOrgId && !organizations.some((o) => o.org_id === defaultOrgId)
+  );
+  const pickerSites = siteFilterOrg
+    ? sites.filter((s) => s.org_id === siteFilterOrg)
+    : sites;
+
+  const handleDefaultSiteChange = (nextSite: string) => {
+    setSite(nextSite);
+    if (
+      nextSite &&
+      sites.some((s) => s.site_id === nextSite) &&
+      !accessibleSites.includes(nextSite)
+    ) {
+      setAccessibleSites((prev) => [...prev, nextSite].sort());
+    }
+  };
+
+  const handleToggleAccessibleSite = (siteId: string) => {
+    if (accessibleSites.includes(siteId)) {
+      setAccessibleSites((prev) => prev.filter((id) => id !== siteId));
+      if (site === siteId) setSite('');
+    } else {
+      setAccessibleSites((prev) => [...prev, siteId].sort());
+    }
   };
 
   const handleSave = async () => {
@@ -159,6 +216,14 @@ export const PersonEditor: React.FC<PersonEditorProps> = ({ personId, onBack }) 
     setSuccess(false);
 
     try {
+      const trimmedSite = site.trim();
+      const sitesToSave =
+        trimmedSite &&
+        sites.some((s) => s.site_id === trimmedSite) &&
+        !accessibleSites.includes(trimmedSite)
+          ? [...accessibleSites, trimmedSite].sort()
+          : accessibleSites;
+
       const payload: Partial<Person> & { display_name: string } = {
         person_id: isNew ? (pid.trim() ? pid.trim().toUpperCase() : undefined) : pid,
         display_name: displayName.trim(),
@@ -166,7 +231,9 @@ export const PersonEditor: React.FC<PersonEditorProps> = ({ personId, onBack }) 
         last_name: lastName.trim() || undefined,
         primary_email: primaryEmail.trim() || undefined,
         phone: phone.trim() || undefined,
-        site: site.trim() || undefined,
+        default_org_id: defaultOrgId,
+        site: trimmedSite,
+        accessible_sites: sitesToSave,
         primary_shift: primaryShift.trim() || undefined,
         primary_calendar: primaryCalendar.trim() || undefined,
         supervisor_id: supervisorId || undefined,
@@ -182,7 +249,10 @@ export const PersonEditor: React.FC<PersonEditorProps> = ({ personId, onBack }) 
           navigate(`/people/${encodeURIComponent(res.person_id)}`);
         }, 300);
       } else {
-        await api.updatePerson(personId, payload);
+        const updated = await api.updatePerson(personId, payload);
+        setDefaultOrgId(updated.default_org_id || '');
+        setSite(updated.site || '');
+        setAccessibleSites(updated.accessible_sites || []);
         setSuccess(true);
         setTimeout(() => setSuccess(false), 2500);
       }
@@ -456,7 +526,7 @@ export const PersonEditor: React.FC<PersonEditorProps> = ({ personId, onBack }) 
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
                       <label className="block text-xs font-semibold text-gray-700 mb-1">
                         Primary Email
@@ -485,16 +555,93 @@ export const PersonEditor: React.FC<PersonEditorProps> = ({ personId, onBack }) 
 
                     <div>
                       <label className="block text-xs font-semibold text-gray-700 mb-1">
+                        Organization
+                      </label>
+                      <select
+                        value={defaultOrgId}
+                        onChange={(e) => setDefaultOrgId(e.target.value)}
+                        className="w-full rounded-md border border-gray-200 bg-white px-3 py-1.5 text-xs text-gray-900 focus:border-blue-600 focus:outline-none"
+                      >
+                        <option value="">None</option>
+                        {showFallbackOrg && (
+                          <option value={defaultOrgId}>{defaultOrgId} (legacy)</option>
+                        )}
+                        {organizations.map((org) => (
+                          <option key={org.org_id} value={org.org_id}>
+                            {org.org_id} - {org.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 mb-1">
                         Default Site
                       </label>
-                      <input
-                        type="text"
+                      <select
                         value={site}
-                        onChange={(e) => setSite(e.target.value)}
-                        placeholder="HQ"
-                        className="w-full rounded-md border border-gray-200 bg-white px-3 py-1.5 text-xs text-gray-900 placeholder:text-gray-400 focus:border-blue-600 focus:outline-none"
-                      />
+                        onChange={(e) => handleDefaultSiteChange(e.target.value)}
+                        className="w-full rounded-md border border-gray-200 bg-white px-3 py-1.5 text-xs text-gray-900 focus:border-blue-600 focus:outline-none"
+                      >
+                        <option value="">None</option>
+                        {showFallbackSite && (
+                          <option value={site}>
+                            {matchedCurrentSite
+                              ? `${matchedCurrentSite.site_id} - ${matchedCurrentSite.name} (${matchedCurrentSite.org_id})`
+                              : `${site} (legacy)`}
+                          </option>
+                        )}
+                        {defaultSiteOptions.map((s) => (
+                          <option key={s.site_id} value={s.site_id}>
+                            {defaultOrgId
+                              ? `${s.site_id} - ${s.name}`
+                              : `${s.site_id} - ${s.name} (${s.org_id})`}
+                          </option>
+                        ))}
+                      </select>
                     </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <label className="block text-xs font-semibold text-gray-700">
+                        Accessible Sites
+                      </label>
+                      <button
+                        type="button"
+                        onClick={(e) => openDialog('sites', e)}
+                        title="Select accessible sites"
+                        className="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700 transition-colors"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    {accessibleSites.length === 0 ? (
+                      <p className="text-xs text-gray-400 italic">No accessible sites assigned</p>
+                    ) : (
+                      <div className="flex flex-wrap gap-1.5">
+                        {accessibleSites.map((sid) => {
+                          const info = sites.find((s) => s.site_id === sid);
+                          return (
+                            <span
+                              key={sid}
+                              title={info ? `${info.name} (${info.org_id})` : sid}
+                              className="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] text-gray-800"
+                            >
+                              <span>{sid}</span>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleAccessibleSite(sid)}
+                                title={`Remove ${sid}`}
+                                className="rounded p-0.5 text-gray-400 hover:bg-gray-200 hover:text-gray-700 transition-colors"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -756,6 +903,71 @@ export const PersonEditor: React.FC<PersonEditorProps> = ({ personId, onBack }) 
       </div>
 
       {/* LEVEL 2: CONTEXTUAL ANCHORED DIALOGS */}
+
+      {/* Accessible Sites Picker Dialog */}
+      <AnchoredDialog
+        isOpen={activeDialog === 'sites'}
+        onClose={() => setActiveDialog(null)}
+        title="Accessible Sites"
+        anchorY={dialogAnchorY}
+        widthClass="w-[360px]"
+      >
+        <div className="space-y-3">
+          {organizations.length > 0 && (
+            <select
+              value={siteFilterOrg}
+              onChange={(e) => setSiteFilterOrg(e.target.value)}
+              className="w-full rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs text-gray-800 focus:border-blue-600 focus:outline-none"
+            >
+              <option value="">All Organizations</option>
+              {organizations.map((org) => (
+                <option key={org.org_id} value={org.org_id}>
+                  {org.org_id} - {org.name}
+                </option>
+              ))}
+            </select>
+          )}
+          <div className="max-h-56 overflow-y-auto space-y-1 divide-y divide-gray-50">
+            {pickerSites.length === 0 ? (
+              <p className="text-xs text-gray-400 italic py-3 text-center">No sites available</p>
+            ) : (
+              pickerSites.map((s) => {
+                const selected = accessibleSites.includes(s.site_id);
+                return (
+                  <label
+                    key={s.site_id}
+                    className="flex cursor-pointer items-center justify-between gap-2 rounded-lg p-2 text-xs hover:bg-slate-50 transition-colors"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={selected}
+                        onChange={() => handleToggleAccessibleSite(s.site_id)}
+                        className="h-3.5 w-3.5 rounded border-gray-300 text-gray-900 focus:ring-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="font-medium text-gray-800 truncate">
+                          <span className="font-mono font-semibold">{s.site_id}</span> - {s.name}
+                        </div>
+                        <div className="text-[10px] text-gray-400">{s.org_id}</div>
+                      </div>
+                    </div>
+                  </label>
+                );
+              })
+            )}
+          </div>
+          <div className="flex justify-end pt-1">
+            <button
+              type="button"
+              onClick={() => setActiveDialog(null)}
+              className="rounded-md bg-gray-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-black"
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      </AnchoredDialog>
 
       {/* Supervisor Picker Dialog */}
       <AnchoredDialog
