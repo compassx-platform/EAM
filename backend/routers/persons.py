@@ -197,8 +197,9 @@ def _workorders_referencing_person(db: Session, person_id: str) -> List[Dict[str
             terminal = _terminal_states(db, ent.entity_type, ent.workflow_version)
             refs.append({
                 "id": ent.id,
+                "record_number": ent.record_number,
                 "status": ent.status,
-                "title": cf.get("title") or ent.id,
+                "title": cf.get("title") or ent.record_number or ent.id,
                 "open": ent.status not in terminal,
             })
     return refs
@@ -217,8 +218,9 @@ def _permits_referencing_person(db: Session, person_id: str) -> List[Dict[str, A
             terminal = _terminal_states(db, ent.entity_type, ent.workflow_version)
             refs.append({
                 "id": ent.id,
+                "record_number": ent.record_number,
                 "status": ent.status,
-                "title": cf.get("title") or ent.id,
+                "title": cf.get("title") or ent.record_number or ent.id,
                 "open": ent.status not in terminal,
             })
     return refs
@@ -229,11 +231,11 @@ def _inactivate_blockers(db: Session, person: Person) -> List[str]:
 
     open_wos = [r for r in _workorders_referencing_person(db, person.person_id) if r["open"]]
     if open_wos:
-        blockers.append(f"assigned to open record(s): {', '.join(r['id'] for r in open_wos[:3])}")
+        blockers.append(f"assigned to open record(s): {', '.join(r['record_number'] or r['id'] for r in open_wos[:3])}")
 
     for r in _permits_referencing_person(db, person.person_id):
         if r["open"]:
-            blockers.append(f"owner/reporter on open record '{r['id']}'")
+            blockers.append(f"owner/reporter on open record '{r['record_number'] or r['id']}'")
             break
 
     if db.query(Person).filter(Person.supervisor_id == person.person_id, Person.status == "ACTIVE").count():

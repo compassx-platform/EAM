@@ -7,7 +7,7 @@ import { headerChoices } from '../../lib/headerChoices';
 import { fillFields, printDate, type HeaderValues } from '../../lib/headerFields';
 import type { HeaderFit } from '../../lib/headerFit';
 import { linkedNames, recordHeaderValues } from '../../lib/headerRecord';
-import { recordTitle } from '../../lib/recordTitle';
+import { recordTitle, shortId, withShortIds } from '../../lib/recordTitle';
 import { navigate } from '../../lib/router';
 import { printPieces } from '../../lib/printValue';
 import { bodyRows, HEADER_GAP_MM, MARGIN_MM, paginateBlocks, paperMm, ROW_MM, type PageOrientation, type PaperSize } from '../../lib/printPages';
@@ -77,6 +77,7 @@ export function PrintPage({ entityType, recordId, reportId }: PrintPageProps) {
   const [choices, setChoices] = useState<Record<string, string[]>>({});
   /** The names behind the ids of the linked records that the header prints. */
   const [names, setNames] = useState<Record<string, string>>({});
+  const [linkedNumbers, setLinkedNumbers] = useState<Record<string, string>>({});
   /** Which words of the header print smaller. Null until the header has been measured. */
   const [headerFit, setHeaderFit] = useState<HeaderFit | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -112,6 +113,7 @@ export function PrintPage({ entityType, recordId, reportId }: PrintPageProps) {
         }
         setLayout(report);
         setRecord(loaded.entity);
+        setLinkedNumbers(loaded.linked_numbers || {});
         setFields(registry);
       } catch (err) {
         if (alive) setError(err instanceof Error ? err.message : 'The print view could not be opened.');
@@ -132,7 +134,7 @@ export function PrintPage({ entityType, recordId, reportId }: PrintPageProps) {
   }, [fields]);
 
   const labelFor = (name: string) => fields.find((field) => field.field_name === name)?.label || name;
-  const valueFor = (name: string) => record?.custom_fields?.[name];
+  const valueFor = (name: string) => withShortIds(record?.custom_fields?.[name], linkedNumbers);
   const fieldFor = (name: string) => fields.find((field) => field.field_name === name);
   const optionsFor = (name: string): string[] => {
     const field = fieldFor(name);
@@ -164,7 +166,7 @@ export function PrintPage({ entityType, recordId, reportId }: PrintPageProps) {
 
   const headerValues: HeaderValues = {
     report_name: layout?.name || '',
-    record_number: record?.id || '',
+    record_number: record ? shortId(record) : '',
     record_title: recordTitle(record) || '',
     record_status: record?.status || '',
     print_date: printDate(),

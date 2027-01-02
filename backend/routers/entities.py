@@ -21,6 +21,7 @@ from backend.services.field_validator import FieldValidationError, validate_cust
 from backend.services.simulator import simulate_transition
 from backend.services.projector import rebuild_entity_from_events
 from backend.services.actor import resolve_actor_roles
+from backend.services.record_number_service import linked_numbers
 from backend.services.compassx_users import CompassxUserError, actor_from_compassx
 
 router = APIRouter(tags=["Entities (Command & Query API)"])
@@ -245,6 +246,7 @@ def list_entities(
         "limit": limit,
         "offset": offset,
         "items": [e.to_dict() for e in entities],
+        "linked_numbers": linked_numbers(db, entities),
     }
 
 
@@ -273,6 +275,7 @@ def get_entity_detail(entity_type: str, id: str, db: Session = Depends(get_db)):
     return {
         "entity": entity.to_dict(),
         "events": [e.to_dict() for e in events],
+        "linked_numbers": linked_numbers(db, [entity]),
     }
 
 

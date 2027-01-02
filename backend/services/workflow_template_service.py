@@ -11,6 +11,7 @@ from backend.models.entity_type import EntityTypeDefinition
 from backend.models.field_registry import EntityField
 from backend.models.forms import EntityForm
 from backend.models.base import generate_uuid, utc_now
+from backend.services.record_number_service import start_numbering
 from backend.services.workflow_validator import validate_workflow_definition, WorkflowValidationError
 
 BUNDLE_SCHEMA_VERSION = "compassx-workflow-bundle/v1"
@@ -764,6 +765,7 @@ def import_workflow_bundle(
             updated_at=utc_now(),
         )
         db.add(new_entity)
+        start_numbering(db, entity_type, display_name)
         db.commit()
 
     imported_conditions_count = 0

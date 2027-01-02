@@ -32,7 +32,8 @@ import {
   type ListColumn,
 } from '../../lib/listColumns';
 import { CATALOG_TARGETS, catalogLabel } from '../../lib/catalogTargets';
-import type { ConditionDefinition, EntityTypeDefinition, EntityTypeVersion, EntityField, EntityFieldInput, EntityLifecycleStatus } from '../../types';
+import { RecordNumberSettings, draftError, draftOf, type RecordNumberDraft } from './RecordNumberSettings';
+import type { ConditionDefinition, EntityTypeDefinition, EntityTypeVersion, EntityField, EntityFieldInput, EntityLifecycleStatus, RecordNumberSetting } from '../../types';
 
 const DEFAULT_LIFECYCLE_STATUSES: EntityLifecycleStatus[] = [
   { id: 'DRAFT', label: 'Draft', category: 'draft' },
@@ -239,6 +240,8 @@ export function EntityDesigner({ entityName }: EntityDesignerProps) {
   const [children, setChildren] = useState<Array<{ entity_type: string; link_field: string }>>([]);
   const [listColumns, setListColumns] = useState<ListColumn[]>(DEFAULT_LIST_COLUMNS);
   const [validationConditions, setValidationConditions] = useState<string[]>([]);
+  const [numbering, setNumbering] = useState<RecordNumberSetting | null>(null);
+  const [numberDraft, setNumberDraft] = useState<RecordNumberDraft>({ prefix: '', next: '1001' });
 
   // ---- fields ----
   const [rows, setRows] = useState<DesignerRow[]>(baselineRows);
@@ -328,6 +331,10 @@ export function EntityDesigner({ entityName }: EntityDesignerProps) {
           setChildren(et.children || []);
           setListColumns(et.list_columns && et.list_columns.length > 0 ? et.list_columns : DEFAULT_LIST_COLUMNS);
           setValidationConditions(et.validation_conditions || []);
+          if (et.record_number) {
+            setNumbering(et.record_number);
+            setNumberDraft(draftOf(et.record_number));
+          }
           setOriginalFields(fields);
           setRows(fields.length > 0 ? fields.map(fieldFromRegistry) : baselineRows());
         }
@@ -428,10 +435,41 @@ export function EntityDesigner({ entityName }: EntityDesignerProps) {
     return Object.keys(errors).length === 0;
   }, [rows]);
 
+  const saveRecordNumber = async () => {
+    if (!entityName) return;
+    const saved = await api.saveRecordNumber(entityName, {
+      prefix: numberDraft.prefix.trim(),
+      // Left alone, the count carries on even if records were created since this page opened
+      next_number: numbering?.enabled && numberDraft.next === String(numbering.next_number) ? undefined : Number(numberDraft.next),
+    });
+    setNumbering(saved);
+    setNumberDraft(draftOf(saved));
+    return saved;
+  };
+
+  const turnOnRecordNumbers = async () => {
+    const saved = await saveRecordNumber();
+    if (saved) flash('ok', saved.numbered > 0 ? `Record numbers are on. ${saved.numbered} existing record${saved.numbered === 1 ? '' : 's'} numbered.` : 'Record numbers are on.');
+  };
+
   const handleSave = async () => {
     if (metadataError) {
       setTab('details');
       flash('err', metadataError);
+      return;
+    }
+    const numberChanged = isEdit
+      ? Boolean(numbering?.enabled) && (
+        numberDraft.prefix.trim() !== numbering?.prefix
+        || numberDraft.next !== String(numbering.next_number)
+        || numbering.records_without_number > 0
+      )
+      : true;
+    // A new record type may leave the prefix blank, and the server then suggests one
+    const numberError = numberChanged ? draftError(!isEdit && !numberDraft.prefix.trim() ? { ...numberDraft, prefix: 'A' } : numberDraft) : null;
+    if (numberError) {
+      setTab('details');
+      flash('err', numberError);
       return;
     }
     if (!validateFields()) {
@@ -450,6 +488,7 @@ export function EntityDesigner({ entityName }: EntityDesignerProps) {
     setSaving(true);
     try {
       if (isEdit && entityName) {
+        if (numberChanged) await saveRecordNumber();
         const original = [...originalFields];
         for (const inp of fieldInputs) {
           const existing = original.find((f) => f.field_name === inp.field_name);
@@ -487,6 +526,8 @@ export function EntityDesigner({ entityName }: EntityDesignerProps) {
           children,
           list_columns: columns,
           validation_conditions: validationConditions,
+          record_prefix: numberDraft.prefix.trim(),
+          record_next_number: Number(numberDraft.next),
         });
         setCreated(createdEntity);
         if (createdEntity.version_label) setVersionLabel(createdEntity.version_label);
@@ -622,6 +663,10 @@ export function EntityDesigner({ entityName }: EntityDesignerProps) {
             children={children}
             onChildren={setChildren}
             knownTypes={knownTypes}
+            numbering={numbering}
+            numberDraft={numberDraft}
+            onNumberDraft={setNumberDraft}
+            onTurnOnNumbers={turnOnRecordNumbers}
           />
         ) : tab === 'fields' || tab === 'list' ? (
           <Step2
@@ -775,6 +820,10 @@ function Step1(p: {
   children: Array<{ entity_type: string; link_field: string }>;
   onChildren: (rows: Array<{ entity_type: string; link_field: string }>) => void;
   knownTypes: EntityTypeDefinition[];
+  numbering: RecordNumberSetting | null;
+  numberDraft: RecordNumberDraft;
+  onNumberDraft: (draft: RecordNumberDraft) => void;
+  onTurnOnNumbers: () => Promise<void>;
 }) {
   if (p.section === 'lifecycle') {
     return (
@@ -888,6 +937,13 @@ function Step1(p: {
               })}
             </div>
           </div>
+
+          <RecordNumberSettings
+            setting={p.numbering}
+            draft={p.numberDraft}
+            onDraft={p.onNumberDraft}
+            onTurnOn={p.onTurnOnNumbers}
+          />
         </div>
       </div>
     </div>

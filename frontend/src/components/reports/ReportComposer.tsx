@@ -7,7 +7,7 @@ import { api } from '../../api/client';
 import { headerHeight } from '../../lib/headerBoxes';
 import { headerChoices } from '../../lib/headerChoices';
 import { headerDesign } from '../../lib/headerDesign';
-import { exampleValues, fillFields, textFieldGroups, tickFields, type HeaderValues } from '../../lib/headerFields';
+import { exampleRecordId, exampleValues, fillFields, textFieldGroups, tickFields, type HeaderValues } from '../../lib/headerFields';
 import type { HeaderFit } from '../../lib/headerFit';
 import { bodyRows, HEADER_GAP_MM, MARGIN_MM, paginateBlocks, paperMm, type PageOrientation, type PaperSize } from '../../lib/printPages';
 import type { EntityField, HeaderDesign, ReportBlock } from '../../types';
@@ -120,6 +120,7 @@ export function ReportComposer({ reportId, entityType, onBack }: ReportComposerP
   const [boxId, setBoxId] = useState<string | null>(null);
   const [headerFit, setHeaderFit] = useState<HeaderFit>({});
   const [boundType, setBoundType] = useState(entityType);
+  const [recordId, setRecordId] = useState('');
   const [loading, setLoading] = useState(Boolean(reportId));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -155,6 +156,15 @@ export function ReportComposer({ reportId, entityType, onBack }: ReportComposerP
       alive = false;
     };
   }, [reportId, entityType]);
+
+  useEffect(() => {
+    if (!boundType) return;
+    let alive = true;
+    api.getEntityType(boundType)
+      .then((type) => { if (alive) setRecordId(exampleRecordId(type.record_number)); })
+      .catch(() => { if (alive) setRecordId(exampleRecordId(undefined)); });
+    return () => { alive = false; };
+  }, [boundType]);
 
   useEffect(() => {
     if (fields.length === 0) return;
@@ -194,7 +204,7 @@ export function ReportComposer({ reportId, entityType, onBack }: ReportComposerP
     return paginateBlocks(body, rows).breaks;
   }, [body, paperSize, orientation, headers.length, footers.length, headerMm]);
   const headerValues: HeaderValues = {
-    ...exampleValues(fields, choices),
+    ...exampleValues(fields, choices, recordId),
     report_name: name,
     pages: String(pageBreaks.length + 1),
   };

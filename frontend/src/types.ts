@@ -374,6 +374,8 @@ export interface AutonumberSequence {
 
 export interface EntityRecord {
   id: string;
+  /** The short ID people use, such as WO-1001. Empty until its record type is numbered. */
+  record_number?: string | null;
   entity_type: string;
   status: string;
   workflow_stage?: string;
@@ -383,6 +385,11 @@ export interface EntityRecord {
   custom_fields: Record<string, unknown>;
   created_at?: string | null;
   updated_at?: string | null;
+}
+
+/** A record found by its ID, with the name of its record type. */
+export interface RecordMatch extends EntityRecord {
+  type_name: string;
 }
 
 export interface EntityEvent {
@@ -726,6 +733,14 @@ export interface EntityTypeVersion {
   created_at?: string | null;
 }
 
+/** Short record numbers of one record type. While they are off, the prefix is a suggestion. */
+export interface RecordNumberSetting {
+  enabled: boolean;
+  prefix: string;
+  next_number: number;
+  records_without_number: number;
+}
+
 export interface EntityTypeDefinition {
   name: string;
   display_name: string;
@@ -745,6 +760,7 @@ export interface EntityTypeDefinition {
   record_count?: number;
   has_published_workflow?: boolean;
   has_form?: boolean;
+  record_number?: RecordNumberSetting;
   created_at?: string | null;
   updated_at?: string | null;
 }
@@ -816,8 +832,8 @@ export interface PersonAudit {
 
 export interface PersonRelated {
   person_id: string;
-  workorders: Array<{ id: string; status: string; title: string; open: boolean }>;
-  permits: Array<{ id: string; status: string; title: string; open: boolean }>;
+  workorders: Array<{ id: string; record_number?: string | null; status: string; title: string; open: boolean }>;
+  permits: Array<{ id: string; record_number?: string | null; status: string; title: string; open: boolean }>;
   supervises: string[];
   groups: string[];
 }
@@ -971,6 +987,7 @@ export interface EscalationLog {
   escalation_id: string;
   entity_type?: string;
   entity_id?: string;
+  record_number?: string | null;
   action_type?: string;
   status: 'SUCCESS' | 'FAILED' | 'SKIPPED' | 'TRIGGERED' | 'ERROR' | string;
   message?: string;

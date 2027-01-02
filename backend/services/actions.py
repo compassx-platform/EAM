@@ -27,6 +27,7 @@ from backend.models.entities import get_entity_models
 from backend.services.command_handler import create_entity, propose_transition, CommandError
 from backend.services.expression import render_template, render_template_mapping
 from backend.services.field_validator import validate_custom_fields
+from backend.services.record_number_service import number_of
 
 SYSTEM_ACTOR_ID = "system:workflow-engine"
 
@@ -259,6 +260,8 @@ def execute_actions(
     action raises and the caller rolls the transition back.
     """
     results: List[Dict[str, Any]] = []
+    # What people read in reasons and messages
+    shown_id = (number_of(db, entity_id) if actions else None) or entity_id
     for action in actions or []:
         atype = action.get("type")
         params = action.get("params") or {}
@@ -282,7 +285,7 @@ def execute_actions(
                         entity_type=target_type,
                         entity_id=str(linked_id),
                         fields_delta={field: new_val},
-                        reason=f"Side effect of {entity_type} '{entity_id}' {atype}",
+                        reason=f"Side effect of {entity_type} '{shown_id}' {atype}",
                         commit=commit,
                     )
                     entry.update({"success": True, "target_entity_id": target["id"], "updated_field": field, "value": new_val})
@@ -333,7 +336,7 @@ def execute_actions(
                     actor_type="system",
                     custom_fields=rendered,
                     workflow_version=params.get("workflow_version"),
-                    payload={"reason": f"Generated as side effect of {entity_type} '{entity_id}'"},
+                    payload={"reason": f"Generated as side effect of {entity_type} '{shown_id}'"},
                     commit=commit,
                 )
                 new_id = created["entity_id"]
@@ -343,7 +346,7 @@ def execute_actions(
                         entity_type=entity_type,
                         entity_id=entity_id,
                         fields_delta={rel_field: new_id},
-                        reason=f"Side effect of {atype} on {entity_type} '{entity_id}'",
+                        reason=f"Side effect of {atype} on {entity_type} '{shown_id}'",
                         commit=commit,
                     )
                 entry.update({
@@ -370,7 +373,7 @@ def execute_actions(
                         event_type=event,
                         actor_id=SYSTEM_ACTOR_ID,
                         actor_type="system",
-                        payload={**(rendered or {}), "reason": f"Side effect of {entity_type} '{entity_id}'"},
+                        payload={**(rendered or {}), "reason": f"Side effect of {entity_type} '{shown_id}'"},
                         commit=commit,
                         run_post_pipeline=commit,
                     )
@@ -384,8 +387,8 @@ def execute_actions(
                 else:
                     recipient, _ = render_template(str(recipient_raw or "ALL"), custom_fields)
 
-                title_template = params.get("title", f"Workflow Notice: {entity_type} {entity_id}")
-                msg_template = params.get("message", f"Transition triggered on {entity_type} {entity_id}")
+                title_template = params.get("title", f"Workflow Notice: {entity_type} {shown_id}")
+                msg_template = params.get("message", f"Transition triggered on {entity_type} {shown_id}")
 
                 title, _ = render_template(str(title_template), custom_fields)
                 message, _ = render_template(str(msg_template), custom_fields)
@@ -410,7 +413,7 @@ def execute_actions(
                 delta = {key: _resolve_value(value, custom_fields) if isinstance(value, str) else value for key, value in fields.items()}
                 update_entity_fields(
                     db, entity_type=entity_type, entity_id=entity_id, fields_delta=delta,
-                    reason=f"Set value on {entity_type} '{entity_id}'", commit=commit,
+                    reason=f"Set value on {entity_type} '{shown_id}'", commit=commit,
                 )
                 custom_fields.update(delta)
                 entry.update({"success": True, "fields": delta})

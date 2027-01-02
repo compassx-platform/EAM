@@ -1,7 +1,11 @@
+import logging
+
 from sqlalchemy import create_engine, text
 from sqlalchemy.pool import NullPool
 from sqlalchemy.orm import sessionmaker, declarative_base, Session
 from backend.config import settings
+
+logger = logging.getLogger("compassx.database")
 
 # Database Engine Configuration (PostgreSQL / SQLite)
 db_url = settings.sync_database_url
@@ -60,6 +64,15 @@ def _ensure_column(db: Session, table: str, column: str, ddl: str) -> None:
     except Exception:
         db.rollback()
 
+def _ensure_index(db: Session, name: str, ddl: str) -> None:
+    """Idempotently adds an index to an existing table in PostgreSQL/SQLite if missing."""
+    try:
+        db.execute(text(ddl))
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logger.error(f"[CompassX] Index '{name}' could not be added: {exc}")
+
 def ensure_schema_compatibility(db: Session) -> None:
     """Idempotently ensures backward compatibility schema columns exist without altering or dropping any data."""
     _ensure_column(db, "entity_field", "label", "label VARCHAR(100)")
@@ -81,6 +94,18 @@ def ensure_schema_compatibility(db: Session) -> None:
     _ensure_column(db, "report_layout", "orientation", "orientation VARCHAR(10) DEFAULT 'portrait'")
     _ensure_column(db, "entity_type_version", "statuses", "statuses JSON")
     _ensure_column(db, "dynamic_entity", "workflow_stage", "workflow_stage VARCHAR(100)")
+    _ensure_column(db, "dynamic_entity", "record_number", "record_number VARCHAR(40)")
+    _ensure_column(db, "dynamic_entity", "record_seq", "record_seq INTEGER")
+    _ensure_index(
+        db,
+        "uq_dynamic_entity_record_number",
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_dynamic_entity_record_number ON dynamic_entity (entity_type, record_number)",
+    )
+    _ensure_index(
+        db,
+        "ix_dynamic_entity_record_seq",
+        "CREATE INDEX IF NOT EXISTS ix_dynamic_entity_record_seq ON dynamic_entity (record_seq)",
+    )
     _ensure_column(db, "task_assignment", "escalated_to_person_id", "escalated_to_person_id VARCHAR(50)")
     _ensure_column(db, "task_assignment", "escalation_count", "escalation_count INTEGER DEFAULT 0")
     _ensure_column(db, "task_assignment", "escalated_at", "escalated_at TIMESTAMP")

@@ -6,6 +6,7 @@ from backend.models.task_assignment import TaskAssignment
 from backend.models.person import Person, PersonGroup, PersonGroupMember
 from backend.models.base import generate_uuid, utc_now
 from backend.services.notification_service import dispatch_notification
+from backend.services.record_number_service import number_of
 
 logger = logging.getLogger("escalation_service")
 
@@ -124,6 +125,7 @@ def escalate_single_task(
     task.escalation_reason = escalation_reason
 
     created_new_assignment = None
+    shown_id = number_of(db, task.entity_id) or task.entity_id
     if target_person:
         new_due_date = now + timedelta(hours=task.time_limit_hours or 24)
         orig_name = task.person.display_name if task.person else task.assigned_person_id or "Previous Assignee"
@@ -158,7 +160,7 @@ def escalate_single_task(
                 db=db,
                 recipient_id=target_person.person_id,
                 title=f"Task {'Delegated' if is_delegation else 'Escalated'}: {task.state_name}",
-                message=f"Task '{task.state_name}' on {task.entity_type.upper()} '{task.entity_id}' has been {'delegated' if is_delegation else 'escalated'} to you from {orig_name}. Reason: {escalation_reason}",
+                message=f"Task '{task.state_name}' on {task.entity_type.upper()} '{shown_id}' has been {'delegated' if is_delegation else 'escalated'} to you from {orig_name}. Reason: {escalation_reason}",
                 category="task_assigned",
                 entity_type=task.entity_type,
                 entity_id=task.entity_id,
@@ -176,7 +178,7 @@ def escalate_single_task(
                 db=db,
                 recipient_id=task.assigned_person_id,
                 title=f"Task {'Delegated' if is_delegation else 'Escalated'}: {task.state_name}",
-                message=f"Your task '{task.state_name}' on {task.entity_type.upper()} '{task.entity_id}' was {'delegated' if is_delegation else 'escalated'}{f' to {target_pid}' if target_pid else ''}. Reason: {escalation_reason}",
+                message=f"Your task '{task.state_name}' on {task.entity_type.upper()} '{shown_id}' was {'delegated' if is_delegation else 'escalated'}{f' to {target_pid}' if target_pid else ''}. Reason: {escalation_reason}",
                 category="system_alert",
                 entity_type=task.entity_type,
                 entity_id=task.entity_id,

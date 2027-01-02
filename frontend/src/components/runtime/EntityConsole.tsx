@@ -15,6 +15,7 @@ import {
   type ListColumn,
 } from '../../lib/listColumns';
 import { printPieces } from '../../lib/printValue';
+import { withShortIds } from '../../lib/recordTitle';
 import type { EntityField, EntityRecord } from '../../types';
 import { EntityFormView } from './EntityFormView';
 import { CsvActions } from '../common/CsvActions';
@@ -92,13 +93,14 @@ function entityTitle(e: { custom_fields?: Record<string, unknown> }): string | n
   return null;
 }
 
-function cellContent(record: EntityRecord, column: ListColumn, fields: EntityField[]): ReactNode {
+function cellContent(record: EntityRecord, column: ListColumn, fields: EntityField[], linkedNumbers: Record<string, string>): ReactNode {
   if (column.source === 'field') {
     const field = fields.find((item) => item.field_name === column.key);
-    return columnText(formatFieldValue(record.custom_fields?.[column.key], field?.field_type || 'text'));
+    const value = withShortIds(record.custom_fields?.[column.key], linkedNumbers);
+    return columnText(formatFieldValue(value, field?.field_type || 'text'));
   }
   if (column.key === 'title') return columnText(entityTitle(record));
-  if (column.key === 'id') return <span className="font-mono text-[11px] text-gray-600">{truncate(record.id)}</span>;
+  if (column.key === 'id') return <span className="font-mono text-[11px] text-gray-600">{record.record_number || truncate(record.id)}</span>;
   if (column.key === 'status') {
     return (
       <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${statusBadge(record.status)}`}>
@@ -118,6 +120,7 @@ export function EntityConsole({ entityType, displayName }: { entityType: string;
   const [statusFilter, setStatusFilter] = useState(() => route.query.get('status') || '');
   const [items, setItems] = useState<EntityRecord[]>([]);
   const [total, setTotal] = useState(0);
+  const [linkedNumbers, setLinkedNumbers] = useState<Record<string, string>>({});
   const [fields, setFields] = useState<EntityField[]>([]);
   const [savedColumns, setSavedColumns] = useState<ListColumn[]>([]);
   const [loading, setLoading] = useState(false);
@@ -151,6 +154,7 @@ export function EntityConsole({ entityType, displayName }: { entityType: string;
       .then(([res, entityTypeDefinition, entityFields]) => {
         setItems(res.items);
         setTotal(res.total);
+        setLinkedNumbers(res.linked_numbers || {});
         setSavedColumns(entityTypeDefinition?.list_columns || []);
         setFields(entityFields);
       })
@@ -273,7 +277,7 @@ export function EntityConsole({ entityType, displayName }: { entityType: string;
                         key={`${column.source}:${column.key}`}
                         className={`max-w-[220px] truncate px-4 py-3 text-xs text-gray-700 ${column.source === 'builtin' && column.key === 'title' ? 'font-semibold text-gray-900 group-hover:text-blue-700' : ''}`}
                       >
-                        {cellContent(record, column, fields)}
+                        {cellContent(record, column, fields, linkedNumbers)}
                       </td>
                     ))}
                   </tr>

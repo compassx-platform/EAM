@@ -24,6 +24,7 @@ from backend.models.workflow import WorkflowDefinition, GateInstance
 from backend.models.forms import EntityForm
 from backend.models.conditions import ConditionDefinition, ConditionVersion
 from backend.models.base import generate_uuid, utc_now
+from backend.services.record_number_service import start_numbering, stop_numbering
 
 VALID_FIELD_TYPES = FIELD_TYPES
 RESERVED_FIELD_NAMES = {
@@ -250,6 +251,7 @@ def entity_type_create(
             fields_snapshot=[f.to_dict() for f in db.query(EntityField).filter(EntityField.entity_type == key).all()],
             created_at=utc_now(),
         ))
+        start_numbering(db, key, new_et.display_name)
         db.commit()
         db.refresh(new_et)
 
@@ -401,7 +403,8 @@ def entity_type_delete(name: str) -> Dict[str, Any]:
         db.query(EntityForm).filter(EntityForm.entity_type == key).delete(synchronize_session=False)
         db.query(EntityField).filter(EntityField.entity_type == key).delete(synchronize_session=False)
 
-        # 4. Delete the entity type definition
+        # 4. Delete the record counter and the entity type definition
+        stop_numbering(db, key)
         db.delete(et)
         db.commit()
 

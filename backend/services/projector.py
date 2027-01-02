@@ -2,6 +2,7 @@ from typing import Dict, Any, List
 from sqlalchemy.orm import Session
 from sqlalchemy import select, delete
 from backend.models.entities import get_entity_models
+from backend.services.record_number_service import NUMBERED_EVENT
 
 def rebuild_entity_from_events(db: Session, entity_type: str, entity_id: str) -> Dict[str, Any]:
     """
@@ -23,6 +24,8 @@ def rebuild_entity_from_events(db: Session, entity_type: str, entity_id: str) ->
     current_status = None
     last_event_id = None
     custom_fields = {}
+    record_number = None
+    record_seq = None
     created_at = None
     updated_at = None
 
@@ -33,6 +36,11 @@ def rebuild_entity_from_events(db: Session, entity_type: str, entity_id: str) ->
             created_at = ev.transaction_time
         else:
             current_status = ev.to_state
+
+        # A record is numbered when it is created, or later when numbering is turned on
+        if ev.from_state is None or ev.event_type == NUMBERED_EVENT:
+            record_number = (ev.payload or {}).get("record_number")
+            record_seq = (ev.payload or {}).get("record_seq")
 
         last_event_id = ev.event_id
         updated_at = ev.transaction_time
@@ -54,6 +62,8 @@ def rebuild_entity_from_events(db: Session, entity_type: str, entity_id: str) ->
             workflow_version="standard_v1",  # Re-bound or default
             last_event_id=last_event_id,
             custom_fields=custom_fields,
+            record_number=record_number,
+            record_seq=record_seq,
             created_at=created_at or updated_at,
             updated_at=updated_at,
         )

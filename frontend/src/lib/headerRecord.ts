@@ -2,7 +2,7 @@ import { api } from '../api/client';
 import type { EntityField, EntityRecord, HeaderDesign } from '../types';
 import { fieldDate, recordFieldsIn, type HeaderChoice, type HeaderValues } from './headerFields';
 import { printPieces } from './printValue';
-import { recordTitle } from './recordTitle';
+import { recordTitle, shortId } from './recordTitle';
 
 /** A list is stored as a list, or as the text of one. */
 function listOf(value: unknown): unknown[] {
@@ -66,7 +66,8 @@ async function linkedName(target: string, id: string): Promise<string> {
     if (target === 'person_group') return (await api.getPersonGroup(id)).description || id;
     if (target === 'classification') return (await api.getClassification(id)).description || id;
     if (target === 'company') return (await api.listAllCompanies()).find((row) => row.company === id)?.name || id;
-    return recordTitle((await api.getEntity(target, id)).entity) || id;
+    const { entity } = await api.getEntity(target, id);
+    return recordTitle(entity) || shortId(entity);
   } catch {
     return id;
   }
