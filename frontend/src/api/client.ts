@@ -37,6 +37,10 @@ import type {
   PersonRelated,
   WorkflowRole,
   RoleResolutionResult,
+  RolePeople,
+  RoleHistoryEntry,
+  PeopleWithoutRole,
+  PersonRoles,
   TaskAssignment,
   InAppNotification,
   WorkflowTemplateManifest,
@@ -80,7 +84,7 @@ import type {
 } from '../types';
 
 
-import { compassxRequestHeaders } from '../lib/compassxSession';
+import { compassxRequestHeaders, getCompassxSession, renewCompassxSession } from '../lib/compassxSession';
 
 const API_BASE = '/api';
 
@@ -129,6 +133,21 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
+}
+
+/**
+ * For a change that is saved with the name of whoever makes it. A page can stay open longer than its
+ * CompassX token lasts. Then this gets a new token and tries once more. A refused change saves nothing.
+ */
+async function requestAsUser<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const used = getCompassxSession()?.accessToken;
+  try {
+    return await request<T>(path, options);
+  } catch (error) {
+    if (!used || (error as { status?: number }).status !== 401) throw error;
+    if (await renewCompassxSession(used)) return request<T>(path, options);
+    throw new Error('Your CompassX login has ended. Reload the page and try again.');
+  }
 }
 
 export const api = {
@@ -646,7 +665,7 @@ export const api = {
   },
 
   deletePerson(personId: string): Promise<{ deleted: boolean; person_id: string }> {
-    return request(`/persons/${encodeURIComponent(personId)}`, { method: 'DELETE' });
+    return requestAsUser(`/persons/${encodeURIComponent(personId)}`, { method: 'DELETE' });
   },
 
   inactivatePerson(personId: string): Promise<{
@@ -798,13 +817,13 @@ export const api = {
     name: string;
     description?: string;
     role_type: string;
-    person_id?: string;
+    person_ids?: string[];
     group_name?: string;
     field_name?: string;
     email_address?: string;
     resolution_strategy?: string;
   }): Promise<WorkflowRole> {
-    return request<WorkflowRole>('/roles', {
+    return requestAsUser<WorkflowRole>('/roles', {
       method: 'POST',
       body: JSON.stringify(input),
     });
@@ -816,21 +835,76 @@ export const api = {
       name?: string;
       description?: string;
       role_type?: string;
-      person_id?: string;
+      /** Replaces everyone in the role. Leave it out to keep the people as they are. */
+      person_ids?: string[];
       group_name?: string;
       field_name?: string;
       email_address?: string;
       resolution_strategy?: string;
     }
   ): Promise<WorkflowRole> {
-    return request<WorkflowRole>(`/roles/${encodeURIComponent(roleId)}`, {
+    return requestAsUser<WorkflowRole>(`/roles/${encodeURIComponent(roleId)}`, {
       method: 'PUT',
       body: JSON.stringify(input),
     });
   },
 
   deleteRole(roleId: string): Promise<{ deleted: boolean; id: string }> {
-    return request(`/roles/${encodeURIComponent(roleId)}`, { method: 'DELETE' });
+    return requestAsUser(`/roles/${encodeURIComponent(roleId)}`, { method: 'DELETE' });
+  },
+
+  getRolePeople(roleId: string): Promise<RolePeople> {
+    return request<RolePeople>(`/roles/${encodeURIComponent(roleId)}/people`);
+  },
+
+  addRolePeople(roleId: string, personIds: string[]): Promise<RolePeople> {
+    return requestAsUser<RolePeople>(`/roles/${encodeURIComponent(roleId)}/people`, {
+      method: 'POST',
+      body: JSON.stringify({ person_ids: personIds }),
+    });
+  },
+
+  removeRolePerson(roleId: string, personId: string): Promise<RolePeople> {
+    return requestAsUser<RolePeople>(`/roles/${encodeURIComponent(roleId)}/people/${encodeURIComponent(personId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  getRoleHistory(roleId: string, offset = 0): Promise<{ items: RoleHistoryEntry[]; total: number }> {
+    return request(`/roles/${encodeURIComponent(roleId)}/history?offset=${offset}`);
+  },
+
+  /** Active people in no role and, inside CompassX, the workspace users who are not in People yet. */
+  async listPeopleWithoutRole(params: { search?: string; limit?: number } = {}): Promise<PeopleWithoutRole> {
+    const q = new URLSearchParams();
+    if (params.search) q.set('search', params.search);
+    if (params.limit !== undefined) q.set('limit', String(params.limit));
+    const qs = q.toString() ? `?${q.toString()}` : '';
+    const used = getCompassxSession()?.accessToken;
+    const load = () => request<PeopleWithoutRole>(`/roles/no-role${qs}`);
+    const result = await load();
+    // The people are there either way. Only the workspace users need a token that still works.
+    if (used && result.workspace_error?.status === 401 && (await renewCompassxSession(used))) return load();
+    return result;
+  },
+
+  getPersonRoles(personId: string): Promise<PersonRoles> {
+    return request<PersonRoles>(`/persons/${encodeURIComponent(personId)}/roles`);
+  },
+
+  /** Changes only the roles named here, so a change someone else made to another role stays. */
+  changePersonRoles(personId: string, change: { add: string[]; remove: string[] }): Promise<PersonRoles> {
+    return requestAsUser<PersonRoles>(`/persons/${encodeURIComponent(personId)}/roles`, {
+      method: 'PATCH',
+      body: JSON.stringify(change),
+    });
+  },
+
+  addWorkspacePerson(email: string, roleIds: string[]): Promise<PersonRoles> {
+    return requestAsUser<PersonRoles>('/persons/from-workspace', {
+      method: 'POST',
+      body: JSON.stringify({ email, role_ids: roleIds }),
+    });
   },
 
   resolveRole(
@@ -849,7 +923,7 @@ export const api = {
       name: string;
       description?: string;
       role_type: string;
-      person_id?: string;
+      person_ids?: string[];
       group_name?: string;
       field_name?: string;
       email_address?: string;
@@ -859,7 +933,7 @@ export const api = {
   ): Promise<RoleResolutionResult> {
     return request<RoleResolutionResult>('/roles/resolve-preview', {
       method: 'POST',
-      body: JSON.stringify({ ...role, ...(payload || {}) }),
+      body: JSON.stringify({ payload: role, req_data: payload || {} }),
     });
   },
 

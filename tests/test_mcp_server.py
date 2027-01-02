@@ -163,6 +163,7 @@ def test_mcp_server_registration():
     for name in (
         "records_update", "records_delete", "reports_rename", "forms_delete", "forms_tab_create",
         "lists_save", "lists_delete", "roles_create", "roles_delete",
+        "roles_people_list", "roles_people_add", "roles_people_remove", "roles_history", "people_without_role",
         "escalations_create", "escalations_delete", "hazards_create", "hazards_delete",
         "safety_plans_create", "safety_plans_delete", "company_sets_create", "companies_create",
         "organizations_create", "sites_create", "sites_delete",
@@ -977,6 +978,51 @@ def test_mcp_covers_the_areas_a_user_asks_for():
     assert roles_delete("MCPFIX_ROLE")["success"] is True
     assert lists_delete("mcpfix_list")["success"] is True
     assert entity_type_delete("mcpfix_job")["success"] is True
+
+
+def test_agent_can_change_who_is_in_a_role():
+    """The agent sees and changes the people of a role, and the history names whom it acted for."""
+    from backend.mcp_server.tools.master_data import (
+        people_without_role,
+        roles_create,
+        roles_delete,
+        roles_history,
+        roles_list,
+        roles_people_add,
+        roles_people_list,
+        roles_people_remove,
+        roles_update,
+    )
+    from backend.mcp_server.tools.people import people_delete
+
+    for person_id in ("MCP.ONE", "MCP.TWO"):
+        assert people_create(person_id=person_id, display_name=person_id.title())["success"] is True
+    role = roles_create("MCP reviewers", "PERSON", role_id="MCP_REVIEWER", person_ids=["MCP.ONE"])
+    assert role["success"] is True, role
+    assert role["people_count"] == 1
+
+    added = roles_people_add("MCP_REVIEWER", ["MCP.TWO"], on_behalf_of="diana.manager@compassx.io")
+    assert added["success"] is True, added
+    assert added["added"] == ["MCP.TWO"]
+    assert [item["person_id"] for item in roles_people_list("MCP_REVIEWER")["items"]] == ["MCP.ONE", "MCP.TWO"]
+    assert [item["id"] for item in roles_list(search="mcp.two")["items"]] == ["MCP_REVIEWER"]
+    assert roles_update("MCP_REVIEWER", name="MCP lead reviewers")["people_count"] == 2
+
+    removed = roles_people_remove("MCP_REVIEWER", "MCP.ONE")
+    assert removed["success"] is True, removed
+    assert roles_people_remove("MCP_REVIEWER", "MCP.ONE")["success"] is False
+    assert people_get("MCP.ONE")["success"] is True
+    assert [item["person_id"] for item in people_without_role(search="mcp.")["items"]] == ["MCP.ONE"]
+
+    assert people_delete("MCP.TWO")["success"] is True
+    assert roles_people_list("MCP_REVIEWER")["total"] == 0
+    assert roles_delete("MCP_REVIEWER")["success"] is True
+    assert [(row["action"], row["person_id"], row["changed_by"]) for row in roles_history("MCP_REVIEWER")["items"]] == [
+        ("REMOVED", "MCP.TWO", "admin@compassx.io"),
+        ("REMOVED", "MCP.ONE", "admin@compassx.io"),
+        ("ADDED", "MCP.TWO", "diana.manager@compassx.io"),
+        ("ADDED", "MCP.ONE", "admin@compassx.io"),
+    ]
 
 
 def test_agent_can_set_every_escalation_field():

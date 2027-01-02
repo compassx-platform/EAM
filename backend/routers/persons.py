@@ -1,7 +1,8 @@
 import re
 from datetime import datetime, timezone
-from typing import List, Optional, Dict, Any
-from fastapi import APIRouter, Depends, HTTPException, Query
+from itertools import chain, count
+from typing import Callable, List, Optional, Dict, Any
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import case
 from sqlalchemy.orm import Session
@@ -9,7 +10,22 @@ from backend.database import get_db
 from backend.models.person import Person, PersonGroup, PersonGroupMember, PersonAvailability, PersonAudit
 from backend.models.users import AppUser
 from backend.models.workflow import WorkflowDefinition
+from backend.models.workflow_role import WorkflowRole
+from backend.routers.entities import signed_in_actor
+from backend.routers.roles import check_people_can_join, commit_people
 from backend.services.actor import resolve_actor_roles
+from backend.services.compassx_users import CompassxUserError, fetch_workspace_members, user_token_from_header
+from backend.services.role_members import (
+    add_to_role,
+    clean_ids,
+    group_roles_of,
+    lock_role,
+    people_by_id,
+    people_role_ids_of,
+    remove_from_role,
+    take_out_of_all_roles,
+    workspace_users_not_in_people,
+)
 
 PERSON_ID_RE = re.compile(r"^[A-Z0-9][A-Z0-9._@\-]{0,49}$")
 GROUP_NAME_RE = re.compile(r"^[A-Z0-9][A-Z0-9._\-]{0,49}$")
@@ -53,6 +69,16 @@ class PersonUpdate(BaseModel):
     workflow_delegate_id: Optional[str] = None
     delegate_from: Optional[str] = None
     delegate_to: Optional[str] = None
+
+
+class PersonRolesChange(BaseModel):
+    add: List[str] = []
+    remove: List[str] = []
+
+
+class WorkspacePersonCreate(BaseModel):
+    email: str
+    role_ids: List[str] = []
 
 
 class AvailabilityCreate(BaseModel):
@@ -122,6 +148,25 @@ def _normalize_person_id(raw: Optional[str], email: Optional[str]) -> str:
             detail=f"person_id '{candidate}' is invalid — use A-Z, 0-9, '.', '_', '-', '@', max 50 chars, starting with a letter/digit",
         )
     return candidate
+
+
+def _free_person_id(db: Session, email: str) -> str:
+    """The part of the email before the @, as the New Person form does, or the nearest id that is free."""
+    local_part = email.split("@")[0].upper()
+    plain = re.sub(r"[^A-Z0-9]+", ".", local_part).strip(".")[:45] or "USER"
+    numbered = (f"{plain}.{number}" for number in count(2))
+    return next(
+        candidate
+        for candidate in chain([local_part, email.upper(), plain], numbered)
+        if PERSON_ID_RE.match(candidate) and not people_by_id(db, [candidate])
+    )
+
+
+def _check_role_can_be_joined(role: Optional[WorkflowRole], role_id: str) -> None:
+    if not role:
+        raise HTTPException(status_code=404, detail=f"Role '{role_id}' not found")
+    if not role.is_people_role:
+        raise HTTPException(status_code=400, detail=f"'{role.name}' has no list of people of its own")
 
 
 def _get_person(db: Session, person_id: str) -> Person:
@@ -339,6 +384,79 @@ def create_person(req: PersonCreate, db: Session = Depends(get_db)):
     return _person_to_dict(db, person)
 
 
+@router.post("/from-workspace", status_code=201)
+def create_person_from_workspace(
+    req: WorkspacePersonCreate,
+    x_user_token: Optional[str] = Header(None, alias="X-Compassx-User-Token"),
+    x_workspace_id: Optional[str] = Header(None, alias="X-Workspace-Id"),
+    x_workspace_slug: Optional[str] = Header(None, alias="X-Workspace-Slug"),
+    who: Callable[[], str] = Depends(signed_in_actor),
+    db: Session = Depends(get_db),
+):
+    """Adds a CompassX workspace user to People, and puts them in the roles given."""
+    token = user_token_from_header(x_user_token)
+    if not token or not x_workspace_id:
+        raise HTTPException(status_code=400, detail="Workspace users can only be added when EAM is open inside CompassX")
+    try:
+        members = fetch_workspace_members(token, x_workspace_id, x_workspace_slug)
+    except CompassxUserError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    email = req.email.strip().lower()
+    user = next((row for row in workspace_users_not_in_people(db, members) if row["email"] == email), None)
+    if not user:
+        raise HTTPException(status_code=404, detail=f"'{email}' is not a user of this workspace, or is in People already")
+    for role_id in clean_ids(req.role_ids):  # A wrong role is refused before the person is saved
+        _check_role_can_be_joined(db.get(WorkflowRole, role_id), role_id)
+
+    person = create_person(
+        PersonCreate(person_id=_free_person_id(db, email), display_name=user["display_name"], primary_email=email),
+        db=db,
+    )
+    return change_person_roles(person["person_id"], PersonRolesChange(add=req.role_ids), who=who, db=db)
+
+
+@router.get("/{person_id}/roles")
+def list_person_roles(person_id: str, db: Session = Depends(get_db)):
+    """The roles a person is in: the People roles they were put in, and Person Group roles through a group."""
+    person = _get_person(db, person_id)
+    return {
+        "person_id": person.person_id,
+        "role_ids": people_role_ids_of(db, person.person_id),
+        "group_roles": [
+            {"id": role.id, "name": role.name, "group_name": role.group_name}
+            for role in group_roles_of(db, person.person_id)
+        ],
+    }
+
+
+@router.patch("/{person_id}/roles")
+def change_person_roles(
+    person_id: str,
+    req: PersonRolesChange,
+    who: Callable[[], str] = Depends(signed_in_actor),
+    db: Session = Depends(get_db),
+):
+    """Puts a person in some People roles and takes them out of others. Any other role stays as it is."""
+    who()  # Asked first, so no role is held while CompassX answers
+    person = _get_person(db, person_id)
+    join = clean_ids(req.add)
+    leave = [role_id for role_id in clean_ids(req.remove) if role_id not in join]
+    # Always in the same order, so two changes at the same moment cannot block each other.
+    roles = {role_id: lock_role(db, role_id) for role_id in sorted(join + leave)}
+    for role_id in join:
+        _check_role_can_be_joined(roles[role_id], role_id)
+    if any(person.person_id not in roles[role_id].people_ids() for role_id in join):
+        check_people_can_join(db, [person.person_id])
+    for role_id in join:
+        add_to_role(db, roles[role_id], [person.person_id], who)
+    for role_id in leave:
+        if roles[role_id] and roles[role_id].is_people_role:
+            remove_from_role(db, roles[role_id], [person.person_id], who)
+    commit_people(db)
+    return list_person_roles(person.person_id, db=db)
+
+
 @router.get("/{person_id}")
 def get_person(person_id: str, db: Session = Depends(get_db)):
     person = _get_person(db, person_id)
@@ -389,7 +507,11 @@ def update_person(person_id: str, req: PersonUpdate, db: Session = Depends(get_d
 
 
 @router.delete("/{person_id}")
-def delete_person(person_id: str, db: Session = Depends(get_db)):
+def delete_person(
+    person_id: str,
+    who: Callable[[], str] = Depends(signed_in_actor),
+    db: Session = Depends(get_db),
+):
     person = _get_person(db, person_id)
 
     if db.query(AppUser).filter(AppUser.person_id == person.person_id).count():
@@ -408,6 +530,7 @@ def delete_person(person_id: str, db: Session = Depends(get_db)):
             detail={"error_code": "delete_blocked", "message": "Person has transactional history — inactivate instead.", "blockers": blockers},
         )
 
+    take_out_of_all_roles(db, person.person_id, who)
     db.delete(person)
     db.commit()
     return {"deleted": True, "person_id": person.person_id}

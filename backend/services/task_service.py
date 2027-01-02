@@ -7,6 +7,14 @@ from backend.services.role_resolver import resolve_workflow_role
 from backend.models.base import generate_uuid, utc_now
 
 
+def _lookup_for_person(resolution: Dict[str, Any], person: Dict[str, Any]) -> Dict[str, Any]:
+    """A People role can hold many people, so each task keeps the lookup result of its own person only."""
+    if resolution.get("role_type") != "PERSON":
+        return resolution
+    email = person.get("primary_email")
+    return {**resolution, "resolved_persons": [person], "resolved_emails": [email] if email else []}
+
+
 def create_task_assignments_for_state(
     db: Session,
     entity_type: str,
@@ -79,7 +87,9 @@ def create_task_assignments_for_state(
             resolved_emails = resolution.get("resolved_emails", [])
             if resolved_persons:
                 for p in resolved_persons:
-                    _add_assignment(assigned_role_id, p.get("person_id"), p.get("primary_email"), resolution)
+                    _add_assignment(
+                        assigned_role_id, p.get("person_id"), p.get("primary_email"), _lookup_for_person(resolution, p)
+                    )
             elif resolved_emails:
                 for email in resolved_emails:
                     _add_assignment(assigned_role_id, None, email, resolution)

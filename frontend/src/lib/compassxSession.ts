@@ -106,6 +106,34 @@ function acceptContext(data: unknown) {
   if (changed) void loadProfile();
 }
 
+/** Asks the portal who is signed in. It answers with the token it holds now. */
+function askPortal(): boolean {
+  const origin = parentOrigin();
+  if (window.parent === window || !origin) return false;
+  window.parent.postMessage({ type: COMPASSX_USER_CONTEXT_REQUEST }, origin);
+  return true;
+}
+
+/**
+ * A CompassX token lasts only minutes, and the portal sends a new one only when it is asked.
+ * Call this after a token was refused. True when a newer one than the refused one is here.
+ */
+export function renewCompassxSession(refusedToken: string): Promise<boolean> {
+  const isNewer = () => session !== null && session.accessToken !== refusedToken;
+  if (isNewer()) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      unsubscribe();
+      resolve(isNewer());
+    };
+    const unsubscribe = subscribeCompassxUser(() => {
+      if (isNewer()) finish();
+    });
+    const timer = setTimeout(finish, askPortal() ? 3000 : 0);
+  });
+}
+
 export function installCompassxUserBridge() {
   window.addEventListener('message', (event: MessageEvent) => {
     if (window.parent === window || event.source !== window.parent) return;
@@ -114,8 +142,5 @@ export function installCompassxUserBridge() {
     acceptContext(event.data);
   });
 
-  const origin = parentOrigin();
-  if (window.parent !== window && origin) {
-    window.parent.postMessage({ type: COMPASSX_USER_CONTEXT_REQUEST }, origin);
-  }
+  askPortal();
 }

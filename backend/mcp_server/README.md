@@ -95,6 +95,7 @@ Every tool that takes a record accepts its short ID, such as `WO-1001`, or its l
 - `people_group_member_add`: Add person to group with priority sequence and default flags.
 - `people_group_member_update`: Update member sequence or defaults.
 - `people_group_member_remove`: Remove person from group.
+- `people_without_role`: List the active people who are in no role.
 
 ### 7. Asset Hierarchy Module (`location_*`, `asset_*`, `hierarchy_*`)
 - `location_list`: List physical/operating locations filtered by site, organization, location type, or search term.
@@ -121,6 +122,14 @@ Used for data that is loaded as a set. Each row uses the same fields as the sing
 - `locations_bulk_create` / `locations_bulk_update`: Locations. A parent location must be earlier in the list than its children.
 - `people_bulk_create` / `people_bulk_update`: The person directory.
 - `records_bulk_create`: Many records of one entity, such as work orders.
+
+### 10. Roles (`roles_*`)
+A role says who gets a task. A `PERSON` role holds one or many people, and each active person in it gets the task.
+- `roles_list` / `roles_get`: Find and open roles. Search also finds the roles a person is in.
+- `roles_create` / `roles_update` / `roles_delete`: Set up a role. Pass `person_ids` to create a role with many people.
+- `roles_people_list`: Who is in a role, and how many open tasks each person holds from it.
+- `roles_people_add` / `roles_people_remove`: Change who is in a `PERSON` role. Removing someone keeps the person and the tasks they already hold.
+- `roles_history`: Who joined and left a role, when, and who did it.
 
 ---
 

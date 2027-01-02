@@ -19,6 +19,7 @@ import { GroupsView } from './components/people/GroupsView';
 import { GroupEditor } from './components/people/GroupEditor';
 import { RolesView } from './components/roles/RolesView';
 import { RoleEditor } from './components/roles/RoleEditor';
+import { NoRoleView, NO_ROLE_ID } from './components/roles/NoRoleView';
 import { EscalationsView } from './components/escalations';
 import { OrganizationsModule } from './components/organizations';
 import { SafetyModule } from './components/safety/SafetyModule';
@@ -91,6 +92,8 @@ function App() {
   const isPeopleGroups = !isPeopleRoles && !roleId && route.path === '/people/groups';
   const peopleGroupId = route.path.startsWith('/people/groups/') ? route.id : undefined;
   const personId = !isPeopleRoles && !roleId && !isPeopleGroups && !peopleGroupId && route.path.startsWith('/people/') ? route.id : undefined;
+
+  const openedFrom = route.query.get('from');
 
   const createType = route.path === '/create' ? route.query.get('type') : null;
   const createFrom = route.path === '/create' ? route.query.get('from') : null;
@@ -187,7 +190,9 @@ function App() {
           ) : tab === 'escalations' ? (
             <EscalationsView />
           ) : tab === 'people' ? (
-            roleId !== undefined ? (
+            roleId === NO_ROLE_ID ? (
+              <NoRoleView onBack={() => navigate('/people/roles')} />
+            ) : roleId !== undefined ? (
               <RoleEditor
                 key={roleId}
                 roleId={roleId}
@@ -207,7 +212,7 @@ function App() {
               <PersonEditor
                 key={personId}
                 personId={personId}
-                onBack={() => navigate('/people')}
+                onBack={() => navigate(openedFrom?.startsWith('/people/roles/') ? openedFrom : '/people')}
               />
             ) : (
               <PeopleView onSelectPerson={(pid) => navigate(`/people/${encodeURIComponent(pid)}`)} />

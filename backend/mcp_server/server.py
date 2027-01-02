@@ -136,6 +136,11 @@ from backend.mcp_server.tools.master_data import (
     roles_create,
     roles_update,
     roles_delete,
+    roles_people_list,
+    roles_people_add,
+    roles_people_remove,
+    roles_history,
+    people_without_role,
     escalations_list,
     escalations_get,
     escalations_create,
@@ -257,6 +262,10 @@ As an AI agent, you can perform actions ON BEHALF OF USERS across core applicati
     update, and delete tools. A site belongs to an organization. An organization
     belongs to a company set. A failure class has no parent; a problem sits under a
     class. Delete children before the parent.
+
+13. A role of type PERSON holds one or many people. roles_people_list shows who is in
+    it, roles_people_add and roles_people_remove change that, and roles_history shows
+    who changed it. people_without_role lists the active people who are in no role.
 """
 
 
@@ -380,6 +389,7 @@ def create_mcp_server() -> FastMCP:
     for tool in (
         lists_list, lists_get, lists_save, lists_publish, lists_delete,
         roles_list, roles_get, roles_create, roles_update, roles_delete,
+        roles_people_list, roles_people_add, roles_people_remove, roles_history, people_without_role,
         escalations_list, escalations_get, escalations_create, escalations_update, escalations_delete,
         hazards_list, hazards_create, hazards_update, hazards_delete,
         safety_plans_list, safety_plans_get, safety_plans_create, safety_plans_update, safety_plans_delete,

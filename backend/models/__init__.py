@@ -20,7 +20,7 @@ from backend.models.person import (
     PersonAvailability,
     PersonAudit,
 )
-from backend.models.workflow_role import WorkflowRole
+from backend.models.workflow_role import WorkflowRole, WorkflowRoleMember, WorkflowRoleMemberLog
 from backend.models.task_assignment import TaskAssignment
 from backend.models.conditions import ConditionDefinition, ConditionVersion
 from backend.models.notification import InAppNotification
@@ -101,6 +101,8 @@ __all__ = [
     "PersonAvailability",
     "PersonAudit",
     "WorkflowRole",
+    "WorkflowRoleMember",
+    "WorkflowRoleMemberLog",
     "TaskAssignment",
     "ConditionDefinition",
     "ConditionVersion",

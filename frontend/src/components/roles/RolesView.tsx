@@ -1,9 +1,11 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { Plus, Search, UserCheck, Users, Layers, Shield, ArrowRight, Loader2, RefreshCw, Filter, AtSign, Database, User, Users2, Info } from 'lucide-react';
+import { Plus, Search, UserCheck, Users, Layers, Shield, ArrowRight, Loader2, RefreshCw, Filter, AtSign, Database, User, UserX, Users2, Info } from 'lucide-react';
 import { api } from '../../api/client';
 import type { WorkflowRole, RoleType } from '../../types';
 import { navigate } from '../../lib/router';
 import { InfoTooltip } from '../people/InfoTooltip';
+import { NO_ROLE_ID, useInsideCompassx } from './NoRoleView';
+import { countPeople } from './RolePeople';
 
 interface RolesViewProps {
   onSelectRole?: (roleId: string) => void;
@@ -17,7 +19,7 @@ const ROLE_TYPE_ICONS: Record<RoleType, typeof User> = {
 };
 
 const ROLE_TYPE_LABELS: Record<RoleType, string> = {
-  PERSON: 'Person',
+  PERSON: 'People',
   PERSON_GROUP: 'Person Group',
   DATASET_ATTRIBUTE: 'Dataset Attribute',
   EMAIL_ADDRESS: 'Email Address',
@@ -30,6 +32,17 @@ export const RolesView: React.FC<RolesViewProps> = ({ onSelectRole }) => {
   const [typeFilter, setTypeFilter] = useState<'ALL' | RoleType>('ALL');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [withoutRole, setWithoutRole] = useState<number | null>(null);
+
+  const countWithoutRole = useCallback(() => {
+    api
+      .listPeopleWithoutRole({ limit: 1 })
+      .then((res) => setWithoutRole(res.total + res.workspace_users.length))
+      .catch((err) => console.error('Failed to count the people without a role:', err));
+  }, []);
+
+  const insideCompassx = useInsideCompassx();
+  useEffect(countWithoutRole, [countWithoutRole, insideCompassx]);
 
   const fetchRoles = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
@@ -57,6 +70,8 @@ export const RolesView: React.FC<RolesViewProps> = ({ onSelectRole }) => {
     return () => clearTimeout(timer);
   }, [fetchRoles]);
 
+  const showNoRole = !search.trim() && (typeFilter === 'ALL' || typeFilter === 'PERSON');
+
   const handleRowClick = (roleId: string) => {
     if (onSelectRole) {
       onSelectRole(roleId);
@@ -64,6 +79,25 @@ export const RolesView: React.FC<RolesViewProps> = ({ onSelectRole }) => {
       navigate(`/people/roles/${encodeURIComponent(roleId)}`);
     }
   };
+
+  const noRoleCard = showNoRole && (
+    <div
+      onClick={() => handleRowClick(NO_ROLE_ID)}
+      className="group flex flex-col justify-between rounded-xl border border-dashed border-gray-300 bg-gray-50/50 p-4 hover:border-gray-400 transition-all cursor-pointer"
+    >
+      <div>
+        <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-white text-gray-600 border border-gray-200/60">
+          <UserX className="h-3.5 w-3.5 text-gray-700" />
+        </div>
+        <h3 className="mt-2 text-sm font-semibold text-gray-900 group-hover:text-blue-600 transition-colors">No role</h3>
+        <p className="mt-0.5 text-xs text-gray-500 leading-relaxed">New people wait here until they get a role.</p>
+      </div>
+      <div className="mt-3.5 flex items-center justify-between border-t border-gray-200/70 pt-2.5 text-[11px]">
+        <span className="font-medium text-gray-700">{withoutRole === null ? '…' : countPeople(withoutRole)}</span>
+        <ArrowRight className="h-3.5 w-3.5 text-gray-300 group-hover:text-blue-600 group-hover:translate-x-0.5 transition-all shrink-0 ml-1" />
+      </div>
+    </div>
+  );
 
   return (
     <div className="flex h-full w-full flex-col min-h-0 overflow-hidden bg-white">
@@ -115,7 +149,10 @@ export const RolesView: React.FC<RolesViewProps> = ({ onSelectRole }) => {
 
           <button
             type="button"
-            onClick={() => fetchRoles(true)}
+            onClick={() => {
+              fetchRoles(true);
+              countWithoutRole();
+            }}
             disabled={refreshing}
             className="rounded-lg border border-gray-200 bg-white p-2 text-gray-500 hover:bg-gray-50 hover:text-gray-800 transition-colors shadow-2xs"
             title="Refresh list"
@@ -177,6 +214,8 @@ export const RolesView: React.FC<RolesViewProps> = ({ onSelectRole }) => {
             <Loader2 className="h-6 w-6 animate-spin text-gray-400" />
           </div>
         ) : roles.length === 0 ? (
+          <>
+          {noRoleCard && <div className="mb-3 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">{noRoleCard}</div>}
           <div className="flex h-64 flex-col items-center justify-center rounded-xl border border-dashed border-gray-200 bg-white/50 p-6 text-center">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gray-100 text-gray-400 mb-3">
               <UserCheck className="h-5 w-5 text-gray-400" />
@@ -198,15 +237,21 @@ export const RolesView: React.FC<RolesViewProps> = ({ onSelectRole }) => {
               </button>
             )}
           </div>
+          </>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {noRoleCard}
             {roles.map((role) => {
               const Icon = ROLE_TYPE_ICONS[role.role_type] || User;
               const typeLabel = ROLE_TYPE_LABELS[role.role_type] || role.role_type;
 
               let targetSummary = 'Unconfigured';
               if (role.role_type === 'PERSON') {
-                targetSummary = role.person_name ? `${role.person_name} (${role.person_id})` : role.person_id || '—';
+                targetSummary = !role.people_count
+                  ? 'Nobody yet'
+                  : role.people_count === 1
+                    ? `${role.person_name || role.person_id} (${role.person_id})`
+                    : countPeople(role.people_count);
               } else if (role.role_type === 'PERSON_GROUP') {
                 const strat = role.resolution_strategy === 'sequence_first_available' ? 'Sequence' : role.resolution_strategy === 'default_member' ? 'Default' : 'Broadcast';
                 targetSummary = `${role.group_name || '—'} · ${strat}`;

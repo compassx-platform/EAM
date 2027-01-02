@@ -70,6 +70,51 @@ def _format_resolved_person(person: Person, is_delegate: bool = False, original_
     }
 
 
+def _resolve_people(db: Session, role: WorkflowRole, t: datetime, trace: List[str]) -> List[Dict[str, Any]]:
+    """Everyone in a People role who gets the work: each active person, or the delegate who stands in for them.
+
+    When nobody in the role is active, the inactive people still get it. A task with no one on it is open to anyone.
+    """
+    ids = role.people_ids()
+    if not ids:
+        trace.append("Nobody is in this role")
+        return []
+
+    found = {person.person_id: person for person in db.query(Person).filter(Person.person_id.in_(ids)).all()}
+    for person_id in ids:
+        if person_id not in found:
+            trace.append(f"Person '{person_id}' not found")
+    people = [found[person_id] for person_id in ids if person_id in found]
+    active = [person for person in people if person.status == "ACTIVE"]
+    if not active:
+        trace.append("Nobody in this role is active, so the inactive people get it")
+    elif len(ids) > 1:
+        trace.append(f"{len(ids)} people are in this role; each active person gets it")
+        for person in people:
+            if person.status != "ACTIVE":
+                trace.append(f"Person '{person.display_name}' ({person.person_id}) is inactive and was skipped")
+
+    receivers = active or people
+    delegates = {person.person_id: _get_active_delegate(db, person, t) for person in receivers}
+    covered = {person_id for person_id, delegate in delegates.items() if delegate is None}
+    resolved: List[Dict[str, Any]] = []
+    for person in receivers:
+        delegate = delegates[person.person_id]
+        if delegate is None:
+            if not _is_person_available(db, person.person_id, t):
+                trace.append(f"Person '{person.display_name}' is currently unavailable (e.g. Leave/Sick) with no delegate configured")
+            elif len(ids) == 1:
+                trace.append(f"Person '{person.display_name}' ({person.person_id}) is available")
+            resolved.append(_format_resolved_person(person, is_delegate=False))
+        elif delegate.person_id in covered:
+            trace.append(f"'{person.display_name}' has active delegate '{delegate.display_name}', who already gets it")
+        else:
+            trace.append(f"Primary person '{person.display_name}' has active delegate '{delegate.display_name}' ({delegate.person_id})")
+            covered.add(delegate.person_id)
+            resolved.append(_format_resolved_person(delegate, is_delegate=True, original_person_id=person.person_id))
+    return resolved
+
+
 def resolve_workflow_role(
     db: Session,
     role_id: str,
@@ -120,29 +165,8 @@ def resolve_role_definition(
     trace.append(f"Resolving role '{role.name}' ({role.id}) with type '{role_type}'")
 
     if role_type == "PERSON":
-        if not role.person_id:
-            trace.append("No person_id configured for PERSON role")
-        else:
-            p = db.query(Person).filter(Person.person_id == role.person_id).first()
-            if not p:
-                trace.append(f"Person '{role.person_id}' not found")
-            else:
-                available = _is_person_available(db, p.person_id, t)
-                delegate = _get_active_delegate(db, p, t)
-
-                if delegate:
-                    trace.append(f"Primary person '{p.display_name}' has active delegate '{delegate.display_name}' ({delegate.person_id})")
-                    resolved_persons.append(_format_resolved_person(delegate, is_delegate=True, original_person_id=p.person_id))
-                    if delegate.primary_email:
-                        resolved_emails.append(delegate.primary_email)
-                else:
-                    if not available:
-                        trace.append(f"Person '{p.display_name}' is currently unavailable (e.g. Leave/Sick) with no delegate configured")
-                    else:
-                        trace.append(f"Person '{p.display_name}' ({p.person_id}) is available")
-                    resolved_persons.append(_format_resolved_person(p, is_delegate=False))
-                    if p.primary_email:
-                        resolved_emails.append(p.primary_email)
+        resolved_persons = _resolve_people(db, role, t, trace)
+        resolved_emails = [person["primary_email"] for person in resolved_persons if person["primary_email"]]
 
     elif role_type == "PERSON_GROUP":
         if not role.group_name:

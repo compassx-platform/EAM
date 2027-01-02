@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -22,9 +22,10 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { api } from '../../api/client';
-import type { WorkflowRole, RoleType, RoleResolutionStrategy, RoleResolutionResult, Person, PersonGroup } from '../../types';
+import type { WorkflowRole, RoleType, RoleResolutionStrategy, RoleResolutionResult, PersonGroup, RolePerson } from '../../types';
 import { navigate } from '../../lib/router';
 import { InfoTooltip } from '../people/InfoTooltip';
+import { PersonLine, RolePeople, countPeople } from './RolePeople';
 
 interface RoleEditorProps {
   roleId?: string; // 'new' or specific role ID
@@ -34,8 +35,8 @@ interface RoleEditorProps {
 const ROLE_TYPES: Array<{ type: RoleType; label: string; description: string; Icon: typeof User }> = [
   {
     type: 'PERSON',
-    label: 'Person',
-    description: 'Routes to a single, static master identity from the People module (with delegate awareness).',
+    label: 'People',
+    description: 'Routes to one or more people from the People module (with delegate awareness).',
     Icon: User,
   },
   {
@@ -65,15 +66,16 @@ export const RoleEditor: React.FC<RoleEditorProps> = ({ roleId = 'new', onBack }
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [roleType, setRoleType] = useState<RoleType>('PERSON');
-  const [personId, setPersonId] = useState('');
+  const [savedType, setSavedType] = useState<RoleType | null>(null);
+  const [people, setPeople] = useState<RolePerson[]>([]);
   const [groupName, setGroupName] = useState('');
   const [fieldName, setFieldName] = useState('');
   const [emailAddress, setEmailAddress] = useState('');
   const [resolutionStrategy, setResolutionStrategy] = useState<RoleResolutionStrategy>('broadcast');
 
   // Directory choices
-  const [persons, setPersons] = useState<Person[]>([]);
   const [groups, setGroups] = useState<PersonGroup[]>([]);
+  const [groupMembers, setGroupMembers] = useState<RolePerson[]>([]);
   const [loading, setLoading] = useState(!isNew);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -81,6 +83,8 @@ export const RoleEditor: React.FC<RoleEditorProps> = ({ roleId = 'new', onBack }
   // Live Resolution Preview State
   const [previewResult, setPreviewResult] = useState<RoleResolutionResult | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const previewNumber = useRef(0);
   const [mockCustomField, setMockCustomField] = useState('ALICE_SUP');
 
   const handleBack = () => {
@@ -88,18 +92,37 @@ export const RoleEditor: React.FC<RoleEditorProps> = ({ roleId = 'new', onBack }
     else navigate('/people/roles');
   };
 
-  // Load persons and groups for dropdown selection
+  // Load groups for dropdown selection
   useEffect(() => {
-    Promise.all([
-      api.listPersons({ limit: 100 }),
-      api.listPersonGroups(),
-    ])
-      .then(([pRes, gRes]) => {
-        setPersons(pRes.items);
-        setGroups(gRes.items);
-      })
-      .catch((err) => console.error('Failed to load people directory:', err));
+    api
+      .listPersonGroups()
+      .then((res) => setGroups(res.items))
+      .catch((err) => console.error('Failed to load person groups:', err));
   }, []);
+
+  // A group role gets its people from the group, so they are shown here and changed there
+  useEffect(() => {
+    let outdated = false;
+    setGroupMembers([]);
+    if (roleType === 'PERSON_GROUP' && groupName) {
+      api
+        .getPersonGroup(groupName)
+        .then((group) => {
+          if (outdated) return;
+          setGroupMembers(
+            (group.members || []).map((member) => ({
+              person_id: member.person_id,
+              display_name: member.display_name || member.person_id,
+              status: member.status === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE',
+            }))
+          );
+        })
+        .catch((err) => console.error('Failed to load the members of the group:', err));
+    }
+    return () => {
+      outdated = true;
+    };
+  }, [roleType, groupName]);
 
   // Load existing role
   useEffect(() => {
@@ -108,7 +131,8 @@ export const RoleEditor: React.FC<RoleEditorProps> = ({ roleId = 'new', onBack }
       setName('');
       setDescription('');
       setRoleType('PERSON');
-      setPersonId('');
+      setSavedType(null);
+      setPeople([]);
       setGroupName('');
       setFieldName('');
       setEmailAddress('');
@@ -118,14 +142,14 @@ export const RoleEditor: React.FC<RoleEditorProps> = ({ roleId = 'new', onBack }
     }
 
     setLoading(true);
-    api
-      .getRole(roleId)
-      .then((r) => {
+    Promise.all([api.getRole(roleId), api.getRolePeople(roleId)])
+      .then(([r, inRole]) => {
         setId(r.id);
         setName(r.name);
         setDescription(r.description || '');
         setRoleType(r.role_type);
-        setPersonId(r.person_id || '');
+        setSavedType(r.role_type);
+        setPeople(inRole.source === 'role' ? inRole.items : []);
         setGroupName(r.group_name || '');
         setFieldName(r.field_name || '');
         setEmailAddress(r.email_address || '');
@@ -138,7 +162,9 @@ export const RoleEditor: React.FC<RoleEditorProps> = ({ roleId = 'new', onBack }
   }, [roleId, isNew]);
 
   // Live Dynamic Resolution Preview Tester
+  const peopleKey = people.map((person) => person.person_id).join('\n');
   const triggerResolutionPreview = useCallback(async () => {
+    const mine = ++previewNumber.current;
     setPreviewLoading(true);
     try {
       const payload: Record<string, any> = {};
@@ -151,7 +177,7 @@ export const RoleEditor: React.FC<RoleEditorProps> = ({ roleId = 'new', onBack }
           id: id.trim().toUpperCase() || 'PREVIEW_ROLE',
           name: name.trim() || 'Preview Role',
           role_type: roleType,
-          person_id: personId || undefined,
+          person_ids: peopleKey ? peopleKey.split('\n') : [],
           group_name: groupName || undefined,
           field_name: fieldName.trim() || undefined,
           email_address: emailAddress.trim() || undefined,
@@ -159,13 +185,17 @@ export const RoleEditor: React.FC<RoleEditorProps> = ({ roleId = 'new', onBack }
         },
         { custom_fields: payload }
       );
+      if (mine !== previewNumber.current) return;
       setPreviewResult(res);
+      setPreviewError(null);
     } catch (err) {
-      console.error('Preview resolution error:', err);
+      if (mine !== previewNumber.current) return;
+      setPreviewResult(null);
+      setPreviewError(err instanceof Error ? err.message : 'This role could not be checked.');
     } finally {
-      setPreviewLoading(false);
+      if (mine === previewNumber.current) setPreviewLoading(false);
     }
-  }, [id, name, roleType, personId, groupName, fieldName, emailAddress, resolutionStrategy, mockCustomField]);
+  }, [id, name, roleType, peopleKey, groupName, fieldName, emailAddress, resolutionStrategy, mockCustomField]);
 
   // Debounced auto-preview on changes
   useEffect(() => {
@@ -180,6 +210,11 @@ export const RoleEditor: React.FC<RoleEditorProps> = ({ roleId = 'new', onBack }
       setError('Role Name is required');
       return;
     }
+    if (savedType === 'PERSON' && roleType !== 'PERSON' && people.length > 0) {
+      const question = `Only a People role has its own list of people. Changing the type takes ${countPeople(people.length)} out of this role. They stay in People. Continue?`;
+      if (!window.confirm(question)) return;
+    }
+    const personIds = people.map((person) => person.person_id);
 
     setSaving(true);
     setError(null);
@@ -190,7 +225,7 @@ export const RoleEditor: React.FC<RoleEditorProps> = ({ roleId = 'new', onBack }
           name: name.trim(),
           description: description.trim() || undefined,
           role_type: roleType,
-          person_id: roleType === 'PERSON' ? personId || undefined : undefined,
+          person_ids: roleType === 'PERSON' ? personIds : undefined,
           group_name: roleType === 'PERSON_GROUP' ? groupName || undefined : undefined,
           field_name: roleType === 'DATASET_ATTRIBUTE' ? fieldName.trim() || undefined : undefined,
           email_address: roleType === 'EMAIL_ADDRESS' ? emailAddress.trim() || undefined : undefined,
@@ -202,7 +237,8 @@ export const RoleEditor: React.FC<RoleEditorProps> = ({ roleId = 'new', onBack }
           name: name.trim(),
           description: description.trim() || undefined,
           role_type: roleType,
-          person_id: roleType === 'PERSON' ? personId || undefined : undefined,
+          // The people of a saved People role are saved as they change, not here
+          person_ids: roleType === 'PERSON' && savedType !== 'PERSON' ? personIds : undefined,
           group_name: roleType === 'PERSON_GROUP' ? groupName || undefined : undefined,
           field_name: roleType === 'DATASET_ATTRIBUTE' ? fieldName.trim() || undefined : undefined,
           email_address: roleType === 'EMAIL_ADDRESS' ? emailAddress.trim() || undefined : undefined,
@@ -218,7 +254,10 @@ export const RoleEditor: React.FC<RoleEditorProps> = ({ roleId = 'new', onBack }
   };
 
   const handleDelete = async () => {
-    if (!window.confirm(`Are you sure you want to delete role "${id || name}"?`)) return;
+    const leaving = savedType === 'PERSON' && people.length > 0
+      ? ` ${countPeople(people.length)} will no longer have this role. They stay in People.`
+      : '';
+    if (!window.confirm(`Are you sure you want to delete role "${id || name}"?${leaving}`)) return;
     try {
       await api.deleteRole(roleId);
       handleBack();
@@ -254,7 +293,7 @@ export const RoleEditor: React.FC<RoleEditorProps> = ({ roleId = 'new', onBack }
                 {isNew ? 'New Workflow Role' : name || id}
               </h1>
               <span className="rounded px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wider bg-gray-100 text-gray-700 border border-gray-200">
-                {roleType}
+                {ROLE_TYPES.find((t) => t.type === roleType)?.label || roleType}
               </span>
             </div>
             <p className="text-xs text-gray-500 mt-0.5">
@@ -395,32 +434,18 @@ export const RoleEditor: React.FC<RoleEditorProps> = ({ roleId = 'new', onBack }
 
             {/* Section 3: Target Details based on Role Type */}
             <div className="flex flex-col gap-3 border-t border-gray-100 pt-4">
-              <div className="flex items-center gap-1.5">
-                <Shield className="h-4 w-4 text-gray-700" />
-                <h2 className="text-xs font-bold uppercase tracking-wider text-gray-700">Target Configuration</h2>
-              </div>
-
-              {/* 1. PERSON */}
-              {roleType === 'PERSON' && (
-                <div className="flex flex-col gap-1.5">
-                  <label className="text-[11px] font-semibold text-gray-700">
-                    Assigned Person from People Module
-                  </label>
-                  <select
-                    value={personId}
-                    onChange={(e) => setPersonId(e.target.value)}
-                    className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs text-gray-900 focus:border-gray-500 focus:outline-none"
-                  >
-                    <option value="">— Select a Person —</option>
-                    {persons.map((p) => (
-                      <option key={p.person_id} value={p.person_id}>
-                        {p.display_name} ({p.person_id}) {p.primary_email ? `· ${p.primary_email}` : ''} {p.workflow_delegate_id ? `[Delegate: ${p.workflow_delegate_id}]` : ''}
-                      </option>
-                    ))}
-                  </select>
-                  <p className="text-[11px] text-gray-400">
-                    If this person has an active delegation window configured in the People module, workflow tasks will automatically route to their active delegate.
-                  </p>
+              {/* 1. PERSON: the people in this role */}
+              {roleType === 'PERSON' ? (
+                <RolePeople
+                  roleId={savedType === 'PERSON' ? roleId : undefined}
+                  roleName={name.trim() || id}
+                  people={people}
+                  onChange={setPeople}
+                />
+              ) : (
+                <div className="flex items-center gap-1.5">
+                  <Shield className="h-4 w-4 text-gray-700" />
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-gray-700">Target Configuration</h2>
                 </div>
               )}
 
@@ -462,6 +487,31 @@ export const RoleEditor: React.FC<RoleEditorProps> = ({ roleId = 'new', onBack }
                       Strategy determines whether tasks broadcast to all members or route round-robin to the first available member in the group's sequence priority.
                     </p>
                   </div>
+
+                  {groupName && (
+                    <div>
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[11px] font-semibold text-gray-700">
+                            People in this group ({groupMembers.length})
+                          </span>
+                          <InfoTooltip text="They have this role because they are in the group. Other roles and records can use the same group, so its people are changed in the group itself." />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => navigate(`/people/groups/${encodeURIComponent(groupName)}`)}
+                          className="text-[11px] font-medium text-blue-700 hover:underline"
+                        >
+                          Open group
+                        </button>
+                      </div>
+                      <ul className="divide-y divide-gray-100">
+                        {groupMembers.map((member) => (
+                          <PersonLine key={member.person_id} person={member} />
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -585,6 +635,10 @@ export const RoleEditor: React.FC<RoleEditorProps> = ({ roleId = 'new', onBack }
                       <span>{em}</span>
                     </div>
                   ))}
+                </div>
+              ) : previewError ? (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
+                  This role could not be checked: {previewError}
                 </div>
               ) : (
                 <div className="rounded-lg border border-dashed border-gray-200 bg-gray-50/50 p-4 text-center text-xs text-gray-400">

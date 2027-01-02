@@ -849,8 +849,10 @@ export interface WorkflowRole {
   name: string;
   description?: string | null;
   role_type: RoleType;
+  /** The first person in a People role. people_count says how many there are; it is null for other types. */
   person_id?: string | null;
   person_name?: string | null;
+  people_count?: number | null;
   group_name?: string | null;
   group_description?: string | null;
   field_name?: string | null;
@@ -858,6 +860,54 @@ export interface WorkflowRole {
   resolution_strategy: RoleResolutionStrategy;
   created_at?: string | null;
   updated_at?: string | null;
+}
+
+/** Someone in a role. MISSING means the role still names a person who is no longer in People. */
+export interface RolePerson {
+  person_id: string;
+  display_name: string;
+  primary_email?: string | null;
+  status: 'ACTIVE' | 'INACTIVE' | 'MISSING';
+  open_tasks?: number;
+}
+
+export interface RolePeople {
+  role_id: string;
+  source: 'role' | 'group' | null;
+  group_name?: string | null;
+  items: RolePerson[];
+  total: number;
+}
+
+export interface RoleHistoryEntry {
+  id: string;
+  role_id: string;
+  role_name: string;
+  person_id: string;
+  person_name: string;
+  action: 'ADDED' | 'REMOVED';
+  changed_by: string;
+  changed_at: string;
+}
+
+/** A CompassX user of this workspace who has no record in People yet. */
+export interface WorkspaceUser {
+  email: string;
+  display_name: string;
+}
+
+export interface PeopleWithoutRole {
+  items: RolePerson[];
+  total: number;
+  workspace_users: WorkspaceUser[];
+  /** Set when CompassX did not give its users. 401 means the login has ended. */
+  workspace_error?: { status: number; message: string } | null;
+}
+
+export interface PersonRoles {
+  person_id: string;
+  role_ids: string[];
+  group_roles: Array<{ id: string; name: string; group_name: string }>;
 }
 
 export interface RoleResolvedPerson {

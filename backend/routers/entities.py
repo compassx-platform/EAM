@@ -1,4 +1,5 @@
-from typing import List, Optional, Dict, Any
+from functools import cache
+from typing import Callable, List, Optional, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, Header, Query
 from pydantic import BaseModel
 from sqlalchemy import case
@@ -94,6 +95,25 @@ def resolve_actor(
         roles.append(header_role)
 
     return actor_id, roles
+
+def signed_in_actor(
+    x_actor_id: Optional[str] = Header(None, alias="X-Actor-Id"),
+    x_user_token: Optional[str] = Header(None, alias="X-Compassx-User-Token"),
+    x_workspace_slug: Optional[str] = Header(None, alias="X-Workspace-Slug"),
+    db: Session = Depends(get_db),
+) -> Callable[[], str]:
+    """Says who is making a change: the CompassX user when the portal sent one, otherwise the local user.
+
+    CompassX is asked when this is called, and only once. A change that needs no name does not depend on it.
+    """
+    @cache
+    def who() -> str:
+        actor_id, _roles = resolve_actor(
+            None, None, x_actor_id, None, db, x_user_token, workspace_slug=x_workspace_slug,
+        )
+        return actor_id
+
+    return who
 
 # COMMAND API (Section 5)
 

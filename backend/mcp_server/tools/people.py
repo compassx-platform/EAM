@@ -9,12 +9,13 @@ and Person Groups (crew work groups, sequence ordering, default member assignmen
 import re
 from datetime import datetime, timezone
 from typing import Dict, Any, Optional, List
-from backend.mcp_server.context import get_db_session
+from backend.mcp_server.context import get_db_session, resolve_effective_actor
 from backend.models.person import Person, PersonGroup, PersonGroupMember, PersonAvailability, PersonAudit
 from backend.models.users import AppUser
 from backend.models.workflow import WorkflowDefinition
 from backend.models.entities import DynamicEntity
 from backend.services.actor import resolve_actor_roles
+from backend.services.role_members import take_out_of_all_roles
 
 PERSON_ID_RE = re.compile(r"^[A-Z0-9][A-Z0-9._@\-]{0,49}$")
 GROUP_NAME_RE = re.compile(r"^[A-Z0-9][A-Z0-9._\-]{0,49}$")
@@ -395,6 +396,7 @@ def people_delete(person_id: str) -> Dict[str, Any]:
                 "blockers": blockers,
             }
 
+        take_out_of_all_roles(db, person.person_id, lambda: resolve_effective_actor(db)[0])
         db.delete(person)
         db.commit()
         return {"success": True, "deleted_person_id": pid}

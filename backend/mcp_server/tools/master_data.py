@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
 
-from backend.mcp_server.context import get_db_session
+from backend.mcp_server.context import get_db_session, resolve_effective_actor
 from backend.routers.classifications import (
     ClassificationCreate,
     ClassificationUpdate,
@@ -63,7 +63,21 @@ from backend.routers.organizations import (
     update_site,
 )
 from backend.routers.organizations import list_all_sites
-from backend.routers.roles import RoleCreate, RoleUpdate, create_role, delete_role, get_role, list_roles, update_role
+from backend.routers.roles import (
+    RoleCreate,
+    RolePeopleAdd,
+    RoleUpdate,
+    add_role_people,
+    create_role,
+    delete_role,
+    get_role,
+    list_people_without_role,
+    list_role_history,
+    list_role_people,
+    list_roles,
+    remove_role_person,
+    update_role,
+)
 from backend.routers.safety import (
     HazardUpdate,
     HazardWrite,
@@ -79,6 +93,10 @@ from backend.routers.safety import (
     update_hazard,
     update_safety_plan,
 )
+
+
+def _actor_id(db, on_behalf_of: Optional[str] = None) -> str:
+    return resolve_effective_actor(db, on_behalf_of)[0]
 
 
 def _call(action) -> Dict[str, Any]:
@@ -138,9 +156,9 @@ def lists_delete(list_key: str) -> Dict[str, Any]:
 
 
 def roles_list(search: Optional[str] = None) -> Dict[str, Any]:
-    """List workflow roles."""
+    """List workflow roles. Search also finds the roles a person is in."""
     with get_db_session() as db:
-        return _call(lambda: list_roles(search=search, db=db))
+        return _call(lambda: list_roles(search=search, role_type=None, db=db))
 
 
 def roles_get(role_id: str) -> Dict[str, Any]:
@@ -159,9 +177,11 @@ def roles_create(
     field_name: Optional[str] = None,
     email_address: Optional[str] = None,
     resolution_strategy: str = "broadcast",
+    person_ids: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
     Create a role. role_type is PERSON, PERSON_GROUP, DATASET_ATTRIBUTE, or EMAIL_ADDRESS.
+    A PERSON role holds one or many people. Pass them in person_ids. Each active person in it gets the task.
     """
     with get_db_session() as db:
         payload = RoleCreate(
@@ -170,25 +190,70 @@ def roles_create(
             description=description,
             role_type=role_type,
             person_id=person_id,
+            person_ids=person_ids,
             group_name=group_name,
             field_name=field_name,
             email_address=email_address,
             resolution_strategy=resolution_strategy,
         )
-        return _call(lambda: create_role(payload, db=db))
+        return _call(lambda: create_role(payload, who=lambda: _actor_id(db), db=db))
 
 
 def roles_update(role_id: str, name: Optional[str] = None, description: Optional[str] = None) -> Dict[str, Any]:
     """Change a role's name or description."""
     with get_db_session() as db:
         payload = RoleUpdate(name=name, description=description)
-        return _call(lambda: update_role(role_id, payload, db=db))
+        return _call(lambda: update_role(role_id, payload, who=lambda: _actor_id(db), db=db))
 
 
 def roles_delete(role_id: str) -> Dict[str, Any]:
     """Delete a role."""
     with get_db_session() as db:
-        return _call(lambda: delete_role(role_id, db=db))
+        return _call(lambda: delete_role(role_id, who=lambda: _actor_id(db), db=db))
+
+
+def roles_people_list(role_id: str) -> Dict[str, Any]:
+    """List who is in a role, and how many open tasks each person holds from it."""
+    with get_db_session() as db:
+        return _call(lambda: list_role_people(role_id, db=db))
+
+
+def roles_people_add(role_id: str, person_ids: List[str], on_behalf_of: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Put people in a PERSON role. They get its tasks from now on. Tasks that are already open do not change.
+    """
+    with get_db_session() as db:
+        payload = RolePeopleAdd(person_ids=person_ids)
+        return _call(lambda: add_role_people(role_id, payload, who=lambda: _actor_id(db, on_behalf_of), db=db))
+
+
+def roles_people_remove(role_id: str, person_id: str, on_behalf_of: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Take one person out of a PERSON role. The person stays in People and keeps the tasks they already hold.
+    When nobody is left in a role, anyone can complete its next tasks.
+    """
+    with get_db_session() as db:
+        return _call(lambda: remove_role_person(role_id, person_id, who=lambda: _actor_id(db, on_behalf_of), db=db))
+
+
+def roles_history(role_id: str, limit: int = 50) -> Dict[str, Any]:
+    """List who joined and left a role, when, and who did it, newest first."""
+    with get_db_session() as db:
+        return _call(lambda: list_role_history(role_id, limit=limit, offset=0, db=db))
+
+
+def people_without_role(search: Optional[str] = None, limit: int = 100, offset: int = 0) -> Dict[str, Any]:
+    """List the active people who are in no role."""
+    with get_db_session() as db:
+        return _call(lambda: list_people_without_role(
+            search=search,
+            limit=limit,
+            offset=offset,
+            x_user_token=None,
+            x_workspace_id=None,
+            x_workspace_slug=None,
+            db=db,
+        ))
 
 
 def escalations_list(entity_type: Optional[str] = None) -> Dict[str, Any]:
