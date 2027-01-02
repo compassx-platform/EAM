@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Building2,
   MapPin,
@@ -27,6 +27,9 @@ import {
   Minimize2,
   ArrowUpRight,
   Check,
+  ChevronLeft,
+  ListTree,
+  Network,
 } from 'lucide-react';
 import { api } from '../../api/client';
 import type {
@@ -45,7 +48,22 @@ import type {
 } from '../../types';
 import { InfoTooltip } from '../people/InfoTooltip';
 import { InstanceSpecificationsInspector } from './InstanceSpecificationsInspector';
+import { HierarchyChart, useOpenBoxes } from './HierarchyChart';
+import { LocationAssetList } from './LocationAssetList';
 import { CsvActions } from '../common/CsvActions';
+import {
+  chartBoxOf,
+  findSelection,
+  selectionKey,
+  selectionOf,
+  siteKey as siteKeyOf,
+  startingSelection,
+  type FoundSelection,
+  type HierarchyView,
+  type SelectedNodeType,
+  type SelectionId,
+} from '../../lib/hierarchySelection';
+import { locationName, UNASSIGNED_ASSETS } from '../../lib/hierarchyChart';
 import { filterDrilldownTree } from '../../lib/treeSearch';
 
 // Helper for status badge styling
@@ -122,10 +140,9 @@ const getPriorityBadge = (p: number) => {
   }
 };
 
-type SelectedNodeType =
-  | { kind: 'site'; data: DrilldownSite }
-  | { kind: 'location'; data: DrilldownLocation; siteId: string }
-  | { kind: 'asset'; data: DrilldownAsset; siteId: string; locationId?: string | null };
+/** The chart boxes that must be open for this item's box to be visible. */
+const chartPath = (found: FoundSelection | null) =>
+  found ? chartBoxOf(found).above.map(selectionKey) : [];
 
 export const AssetDrilldownView: React.FC = () => {
   const [drilldownData, setDrilldownData] = useState<DrilldownSite[]>([]);
@@ -139,8 +156,27 @@ export const AssetDrilldownView: React.FC = () => {
   // Expanded nodes set: node key format -> "site:SITE_ID", "loc:SITE_ID:LOC_ID", "asset:SITE_ID:ASSET_ID"
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(new Set());
 
-  // Selected node for inspector
-  const [selectedNode, setSelectedNode] = useState<SelectedNodeType | null>(null);
+  // Selected node for inspector: only its ID is kept, and its details are read from the loaded data
+  const [selection, setSelection] = useState<SelectionId | null>(null);
+  const found = useMemo(() => findSelection(drilldownData, selection), [drilldownData, selection]);
+  const selectedNode = found?.node ?? null;
+  // The asset the user went back from, so that the asset list can return to it
+  const [returnedFrom, setReturnedFrom] = useState<string | null>(null);
+
+  // Tree or chart
+  const [view, setView] = useState<HierarchyView>(() => {
+    try {
+      return localStorage.getItem('eam-hierarchy-view') === 'chart' ? 'chart' : 'tree';
+    } catch {
+      return 'tree';
+    }
+  });
+
+  // The filters that the loaded data belongs to
+  const filters = `${selectedOrgFilter}|${selectedSiteFilter}`;
+  const [loadedFilters, setLoadedFilters] = useState<string | null>(null);
+  const latest = useRef({ selection, found, view, loadedFilters });
+  latest.current = { selection, found, view, loadedFilters };
 
   // Modals state
   const [isLocationModalOpen, setIsLocationModalOpen] = useState(false);
@@ -164,9 +200,25 @@ export const AssetDrilldownView: React.FC = () => {
         api.listOrganizations(),
       ]);
 
+      const before = latest.current;
       setDrilldownData(drilldown);
       setSitesList(sites);
       setOrgsList(orgs);
+      setLoadedFilters(filters);
+
+      // Keep the selected item while it exists, otherwise start with the first one
+      const kept = findSelection(drilldown, before.selection);
+      const nextSelection = kept ? before.selection : startingSelection(drilldown, before.view);
+      if (!kept) setSelection(nextSelection);
+
+      // Chart: one site starts with its locations open, several sites start closed.
+      // After a save or a refresh, its boxes stay open as they were.
+      const path = before.view === 'chart' ? chartPath(kept || findSelection(drilldown, nextSelection)) : [];
+      if (before.loadedFilters !== filters) {
+        chart.reset([...(drilldown.length === 1 ? [siteKeyOf(drilldown[0].site_id)] : []), ...path]);
+      } else if (path.join() !== chartPath(before.found).join()) {
+        chart.open(path);
+      }
 
       // Auto-expand all sites and top locations on first load
       const initialKeys = new Set<string>();
@@ -183,30 +235,9 @@ export const AssetDrilldownView: React.FC = () => {
           });
         });
       });
+      // The selected item is never hidden in a closed branch
+      kept?.trail.forEach((step) => initialKeys.add(selectionKey(step)));
       setExpandedKeys(initialKeys);
-
-      // Select first site or first asset by default if nothing selected
-      if (!selectedNode && drilldown.length > 0) {
-        if (drilldown[0].locations_tree[0]?.assets?.[0]) {
-          setSelectedNode({
-            kind: 'asset',
-            data: drilldown[0].locations_tree[0].assets[0],
-            siteId: drilldown[0].site_id,
-            locationId: drilldown[0].locations_tree[0].location_id,
-          });
-        } else if (drilldown[0].locations_tree[0]) {
-          setSelectedNode({
-            kind: 'location',
-            data: drilldown[0].locations_tree[0],
-            siteId: drilldown[0].site_id,
-          });
-        } else {
-          setSelectedNode({
-            kind: 'site',
-            data: drilldown[0],
-          });
-        }
-      }
     } catch (err) {
       console.error('Failed to load asset hierarchy drilldown:', err);
     } finally {
@@ -217,6 +248,48 @@ export const AssetDrilldownView: React.FC = () => {
   useEffect(() => {
     fetchData();
   }, [fetchData]);
+
+  const select = (next: SelectionId | null, cameFrom: string | null = null) => {
+    setSelection(next);
+    setReturnedFrom(cameFrom);
+    if (view === 'chart') chart.open(chartPath(findSelection(drilldownData, next)));
+  };
+  const selectNode = (node: SelectedNodeType) => select(selectionOf(node));
+  const selectAbove = () => select(found?.trail[found.trail.length - 1] ?? null);
+
+  // The way back from an asset: to the list it was opened from, otherwise to its own location
+  const lastList = useRef<SelectionId | null>(null);
+  if (selection?.kind === 'location' || selection?.kind === 'unassigned') lastList.current = selection;
+  const backId =
+    found?.node.kind === 'asset'
+      ? found.trail.find((step) => lastList.current && selectionKey(step) === selectionKey(lastList.current)) ??
+        chartBoxOf(found).box
+      : null;
+  const backTo = backId ? findSelection(drilldownData, backId)?.node ?? null : null;
+
+  const mainRef = useRef<HTMLDivElement>(null);
+  const changeView = (next: HierarchyView) => {
+    setView(next);
+    try {
+      localStorage.setItem('eam-hierarchy-view', next);
+    } catch {
+      /* ignore storage failures */
+    }
+    if (next === 'chart') chart.open(chartPath(found));
+    else if (found) setExpandedKeys((prev) => new Set([...prev, ...found.trail.map(selectionKey)]));
+  };
+  useEffect(() => {
+    if (view === 'tree') {
+      mainRef.current?.querySelector('[data-selected]')?.scrollIntoView({ block: 'center' });
+    }
+  }, [view]);
+
+  // The panel starts at the top, except when going from asset to asset to compare them
+  const panelRef = useRef<HTMLDivElement>(null);
+  const panelKey = !selection || selection.kind === 'asset' ? selection?.kind : selectionKey(selection);
+  useLayoutEffect(() => {
+    if (panelRef.current) panelRef.current.scrollTop = 0;
+  }, [panelKey]);
 
   // Toggle node expansion
   const toggleExpand = (key: string, e?: React.MouseEvent) => {
@@ -267,7 +340,7 @@ export const AssetDrilldownView: React.FC = () => {
     }
     try {
       await api.deleteLocation(siteId, locationId);
-      setSelectedNode(null);
+      selectAbove();
       fetchData();
     } catch (err: any) {
       alert(err?.message || 'Failed to delete location.');
@@ -285,7 +358,7 @@ export const AssetDrilldownView: React.FC = () => {
     }
     try {
       await api.deleteAsset(siteId, assetId);
-      setSelectedNode(null);
+      selectAbove();
       fetchData();
     } catch (err: any) {
       alert(err?.message || 'Failed to delete asset.');
@@ -305,6 +378,7 @@ export const AssetDrilldownView: React.FC = () => {
     () => filterDrilldownTree(drilldownData, search),
     [drilldownData, search]
   );
+  const chart = useOpenBoxes(drilldownData, visibleSites, search);
 
   useEffect(() => {
     if (!search.trim()) return;
@@ -385,10 +459,31 @@ export const AssetDrilldownView: React.FC = () => {
             </select>
           </div>
 
+          {/* Tree or chart */}
+          <div role="group" aria-label="View" className="inline-flex h-8 items-center rounded-lg border border-gray-200 bg-white p-0.5">
+            {([
+              ['tree', 'Tree', ListTree],
+              ['chart', 'Chart', Network],
+            ] as const).map(([mode, label, Icon]) => (
+              <button
+                key={mode}
+                type="button"
+                aria-pressed={view === mode}
+                onClick={() => changeView(mode)}
+                className={`flex h-full items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-colors ${
+                  view === mode ? 'bg-gray-100 text-gray-900' : 'text-gray-500 hover:text-gray-800'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                <span>{label}</span>
+              </button>
+            ))}
+          </div>
+
           {/* Expand/Collapse buttons */}
           <div className="flex items-center gap-1 border-l border-gray-200 pl-2">
             <button
-              onClick={handleExpandAll}
+              onClick={view === 'chart' ? chart.openAll : handleExpandAll}
               title="Expand All Nodes"
               className="flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-gray-600 hover:bg-gray-100 hover:text-gray-900 transition-colors"
             >
@@ -396,7 +491,7 @@ export const AssetDrilldownView: React.FC = () => {
               <span>Expand All</span>
             </button>
             <button
-              onClick={handleCollapseAll}
+              onClick={view === 'chart' ? chart.closeAll : handleCollapseAll}
               title="Collapse All Nodes"
               className="flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-gray-600 hover:bg-gray-100 hover:text-gray-900 transition-colors"
             >
@@ -456,9 +551,16 @@ export const AssetDrilldownView: React.FC = () => {
 
       {/* Main Split Layout: Left Tree Drilldown & Right Inspector */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
-        {/* Left Tree Explorer Panel */}
-        <div className="flex-1 overflow-y-auto border-r border-gray-200/80 bg-white p-4">
-          {loading ? (
+        {/* Left Tree Explorer Panel, or the same hierarchy as a chart */}
+        <div
+          ref={mainRef}
+          className={
+            view === 'chart'
+              ? 'flex-1 min-w-0 overflow-hidden border-r border-gray-200/80 bg-slate-50/60'
+              : 'flex-1 overflow-y-auto border-r border-gray-200/80 bg-white p-4'
+          }
+        >
+          {loading && (view === 'tree' || loadedFilters !== filters) ? (
             <div className="flex h-64 flex-col items-center justify-center gap-3">
               <RefreshCw className="h-6 w-6 animate-spin text-sky-600" />
               <p className="text-xs font-medium text-gray-500">
@@ -481,6 +583,17 @@ export const AssetDrilldownView: React.FC = () => {
                 No sites, locations, or assets match your search.
               </p>
             </div>
+          ) : view === 'chart' ? (
+            <HierarchyChart
+              sites={visibleSites}
+              allSites={drilldownData}
+              search={search}
+              openKeys={chart.keys}
+              startOver={chart.startOver}
+              selectedKey={found ? selectionKey(chartBoxOf(found).box) : null}
+              onToggle={chart.toggle}
+              onSelect={select}
+            />
           ) : (
             <div className="space-y-4">
               {visibleSites.map((site) => (
@@ -490,7 +603,7 @@ export const AssetDrilldownView: React.FC = () => {
                   expandedKeys={expandedKeys}
                   onToggleExpand={toggleExpand}
                   selectedNode={selectedNode}
-                  onSelectNode={setSelectedNode}
+                  onSelectNode={selectNode}
                   search={search}
                   isMatch={isMatch}
                   onAddLocation={(siteId, parentLocId) => {
@@ -521,7 +634,7 @@ export const AssetDrilldownView: React.FC = () => {
         </div>
 
         {/* Right Inspector / Detail Panel */}
-        <div className="w-80 md:w-96 lg:w-[420px] shrink-0 bg-slate-50/70 overflow-y-auto p-4 flex flex-col min-h-0">
+        <div ref={panelRef} className="w-80 md:w-96 lg:w-[420px] shrink-0 bg-slate-50/70 overflow-y-auto p-4 flex flex-col min-h-0">
           {selectedNode ? (
             <InspectorPanel
               selectedNode={selectedNode}
@@ -558,7 +671,11 @@ export const AssetDrilldownView: React.FC = () => {
                 });
                 setIsAssetModalOpen(true);
               }}
-              onSelectChildNode={(node) => setSelectedNode(node)}
+              onSelectChildNode={selectNode}
+              search={search}
+              returnedFrom={returnedFrom}
+              backTo={backTo}
+              onBack={() => select(backId, selection?.id)}
             />
           ) : (
             <div className="flex h-full flex-col items-center justify-center text-center p-6 text-gray-400">
@@ -648,6 +765,7 @@ const SiteTreeNode: React.FC<SiteTreeNodeProps> = ({
       {/* Site Header Row */}
       <div
         onClick={() => onSelectNode({ kind: 'site', data: site })}
+        data-selected={isSelected || undefined}
         className={`group flex items-center justify-between px-3 py-2.5 cursor-pointer transition-colors ${
           isSelected
             ? 'bg-sky-50/80 border-l-4 border-l-sky-600'
@@ -837,6 +955,7 @@ const LocationTreeNode: React.FC<LocationTreeNodeProps> = ({
     <div className="select-none">
       <div
         onClick={() => onSelectNode({ kind: 'location', data: location, siteId })}
+        data-selected={isSelected || undefined}
         style={{ paddingLeft: `${Math.max(4, level * 16)}px` }}
         className={`group flex items-center justify-between rounded-lg py-1.5 pr-2 cursor-pointer transition-colors ${
           isSelected
@@ -1015,6 +1134,7 @@ const AssetTreeNode: React.FC<AssetTreeNodeProps> = ({
     <div className="select-none">
       <div
         onClick={() => onSelectNode({ kind: 'asset', data: asset, siteId, locationId })}
+        data-selected={isSelected || undefined}
         style={{ paddingLeft: `${Math.max(4, level * 16)}px` }}
         className={`group flex items-center justify-between rounded-lg py-1.5 pr-2 cursor-pointer transition-colors ${
           isSelected
@@ -1129,6 +1249,12 @@ interface InspectorPanelProps {
   onDeleteAsset: (siteId: string, assetId: string) => void;
   onAddSubAsset: (siteId: string, locationId?: string | null, parentAssetId?: string) => void;
   onSelectChildNode: (node: SelectedNodeType) => void;
+  search: string;
+  /** The asset the user has just come back from */
+  returnedFrom: string | null;
+  /** The location whose asset list the user can go back to */
+  backTo: SelectedNodeType | null;
+  onBack: () => void;
 }
 
 const InspectorPanel: React.FC<InspectorPanelProps> = ({
@@ -1140,6 +1266,10 @@ const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onDeleteAsset,
   onAddSubAsset,
   onSelectChildNode,
+  search,
+  returnedFrom,
+  backTo,
+  onBack,
 }) => {
   const assetNode = selectedNode.kind === 'asset' ? selectedNode.data : null;
   const [appliedFailure, setAppliedFailure] = useState<ApplicableFailureClass | null>(null);
@@ -1222,6 +1352,34 @@ const InspectorPanel: React.FC<InspectorPanelProps> = ({
     );
   }
 
+  if (selectedNode.kind === 'unassigned') {
+    const site = selectedNode.data;
+    return (
+      <div className="flex flex-col gap-4">
+        <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-2xs">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-600">
+              <Box className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <span className="text-sm font-bold text-gray-900">{UNASSIGNED_ASSETS}</span>
+              <p className="truncate text-xs text-gray-600">{site.site_name}</p>
+            </div>
+          </div>
+        </div>
+        <LocationAssetList
+          key={`unassigned:${site.site_id}`}
+          siteId={site.site_id}
+          location={null}
+          unassigned={site.unassigned_assets}
+          search={search}
+          returnedFrom={returnedFrom}
+          onSelect={onSelectChildNode}
+        />
+      </div>
+    );
+  }
+
   if (selectedNode.kind === 'location') {
     const loc = selectedNode.data;
     const typeBadge = getLocationTypeBadge(loc.type);
@@ -1293,6 +1451,15 @@ const InspectorPanel: React.FC<InspectorPanelProps> = ({
             </button>
           </div>
         </div>
+
+        <LocationAssetList
+          key={`${selectedNode.siteId}:${loc.location_id}`}
+          siteId={selectedNode.siteId}
+          location={loc}
+          search={search}
+          returnedFrom={returnedFrom}
+          onSelect={onSelectChildNode}
+        />
 
         {/* Location Properties Grid */}
         <div className="rounded-xl border border-gray-200 bg-white p-4 space-y-3">
@@ -1370,42 +1537,6 @@ const InspectorPanel: React.FC<InspectorPanelProps> = ({
             </div>
           </div>
         )}
-
-        {/* Installed Assets List */}
-        {loc.assets && loc.assets.length > 0 && (
-          <div className="rounded-xl border border-gray-200 bg-white p-4 space-y-2">
-            <h4 className="text-xs font-bold uppercase tracking-wider text-gray-400">
-              Installed Assets ({loc.assets.length})
-            </h4>
-            <div className="space-y-1">
-              {loc.assets.map((ast) => (
-                <div
-                  key={ast.asset_id}
-                  onClick={() =>
-                    onSelectChildNode({
-                      kind: 'asset',
-                      data: ast,
-                      siteId: selectedNode.siteId,
-                      locationId: loc.location_id,
-                    })
-                  }
-                  className="flex items-center justify-between rounded-md p-2 hover:bg-slate-50 cursor-pointer border border-transparent hover:border-gray-200 text-xs transition-colors"
-                >
-                  <div className="flex items-center gap-1.5 truncate">
-                    <Cpu className="h-3 w-3 text-slate-600" />
-                    <span className="font-mono font-semibold text-gray-800">
-                      {ast.asset_id}
-                    </span>
-                    <span className="text-gray-600 truncate text-[11px]">
-                      {ast.name}
-                    </span>
-                  </div>
-                  <ChevronRight className="h-3.5 w-3.5 text-gray-400" />
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
       </div>
     );
   }
@@ -1418,6 +1549,19 @@ const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
     return (
       <div className="flex flex-col gap-4">
+        {backTo && (
+          <button
+            type="button"
+            onClick={onBack}
+            className="-mb-2 flex max-w-full items-center gap-1 self-start text-[11px] font-medium text-gray-500 hover:text-sky-700 transition-colors"
+          >
+            <ChevronLeft className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">
+              Back to {backTo.kind === 'location' ? locationName(backTo.data) : UNASSIGNED_ASSETS}
+            </span>
+          </button>
+        )}
+
         {/* Asset Header */}
         <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-2xs">
           <div className="flex items-start justify-between gap-2">

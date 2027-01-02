@@ -10,11 +10,8 @@ export function textMatches(query: string, ...values: Array<string | null | unde
   return values.some((value) => (value || '').toLowerCase().includes(q));
 }
 
-export function filterDrilldownAsset(asset: DrilldownAsset, query: string): DrilldownAsset | null {
-  const children = (asset.children || [])
-    .map((child) => filterDrilldownAsset(child, query))
-    .filter((child): child is DrilldownAsset => Boolean(child));
-  const self = textMatches(
+export function assetMatches(asset: DrilldownAsset, query: string): boolean {
+  return textMatches(
     query,
     asset.asset_id,
     asset.name,
@@ -24,6 +21,21 @@ export function filterDrilldownAsset(asset: DrilldownAsset, query: string): Dril
     asset.model,
     asset.item_num,
   );
+}
+
+export function locationMatches(location: DrilldownLocation, query: string): boolean {
+  return textMatches(query, location.location_id, location.description, location.gl_account);
+}
+
+export function siteMatches(site: DrilldownSite, query: string): boolean {
+  return textMatches(query, site.site_id, site.site_name, site.org_id);
+}
+
+export function filterDrilldownAsset(asset: DrilldownAsset, query: string): DrilldownAsset | null {
+  const children = (asset.children || [])
+    .map((child) => filterDrilldownAsset(child, query))
+    .filter((child): child is DrilldownAsset => Boolean(child));
+  const self = assetMatches(asset, query);
   if (!self && children.length === 0) return null;
   return { ...asset, children };
 }
@@ -35,7 +47,7 @@ export function filterDrilldownLocation(location: DrilldownLocation, query: stri
   const assets = (location.assets || [])
     .map((asset) => filterDrilldownAsset(asset, query))
     .filter((asset): asset is DrilldownAsset => Boolean(asset));
-  const self = textMatches(query, location.location_id, location.description, location.gl_account);
+  const self = locationMatches(location, query);
   if (!self && children.length === 0 && assets.length === 0) return null;
   return { ...location, children_locations: children, assets };
 }
@@ -47,7 +59,7 @@ export function filterDrilldownSite(site: DrilldownSite, query: string): Drilldo
   const unassigned = site.unassigned_assets
     .map((asset) => filterDrilldownAsset(asset, query))
     .filter((asset): asset is DrilldownAsset => Boolean(asset));
-  const self = textMatches(query, site.site_id, site.site_name, site.org_id);
+  const self = siteMatches(site, query);
   if (!self && locations.length === 0 && unassigned.length === 0) return null;
   return {
     ...site,
@@ -72,7 +84,7 @@ function countLocations(locations: DrilldownLocation[]): number {
   );
 }
 
-function countAssets(assets: DrilldownAsset[]): number {
+export function countAssets(assets: DrilldownAsset[]): number {
   return assets.reduce((sum, asset) => sum + 1 + countAssets(asset.children || []), 0);
 }
 
